@@ -49,10 +49,18 @@ def recommend(
     if not mine:
         return []
 
+    # Only score users who overlap on a title or are followed — skip everyone else.
+    candidates: set[str] = set(following)
+    for movie_id in mine:
+        for user_id, theirs in by_user.items():
+            if user_id != viewer_id and movie_id in theirs:
+                candidates.add(user_id)
+
     sims: dict[str, float] = {}
-    for user_id, theirs in by_user.items():
+    for user_id in candidates:
         if user_id == viewer_id:
             continue
+        theirs = by_user.get(user_id, {})
         shared = mine.keys() & theirs.keys()
         sim = 0.0
         if shared:

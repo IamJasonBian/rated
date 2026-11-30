@@ -46,8 +46,13 @@ struct HomeView: View {
 
     private func load() async {
         async let pop = Catalog.shared.popular()
-        if let uid = store.userId { forYou = await Catalog.shared.forYou(uid) }
-        highlights = await pop
+        async let recs: [(movie: Movie, because: [String])] = {
+            if let uid = store.userId { return await Catalog.shared.forYou(uid) }
+            return []
+        }()
+        let (popular, picks) = await (pop, recs)
+        highlights = popular
+        forYou = picks
     }
 
     private func forYouCard(_ m: Movie, because: [String]) -> some View {

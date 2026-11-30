@@ -429,12 +429,25 @@ def health(db: Session = Depends(get_db)):
 def list_movies(
     q: Optional[str] = None,
     genre: Optional[str] = None,
+    ids: Optional[str] = None,
     limit: int = 100,
     offset: int = 0,
     db: Session = Depends(get_db),
 ):
     """List movies. Optional ?q=<title-substring> and ?genre=<exact-match>.
+    ?ids=m-001,m-002 fetches up to 100 movies by id (order preserved).
     Paginate with ?limit=&offset= (limit clamped to 200 max)."""
+    if ids is not None:
+        id_list = [i.strip() for i in ids.split(",") if i.strip()][:100]
+        if not id_list:
+            return []
+        found = {
+            m.movie_id: m
+            for m in db.execute(
+                select(MovieRow).where(MovieRow.movie_id.in_(id_list))
+            ).scalars()
+        }
+        return [found[i].to_dict() for i in id_list if i in found]
     lim, off = _clamp_pagination(limit, offset, default=100)
     stmt = select(MovieRow)
     if q:
@@ -780,6 +793,7 @@ def add_ranking(
             db, user_id, body.movie_id, body.score,
             movie_meta=body.movie_meta.dict() if body.movie_meta else None,
         )
+        _ratings_cache["at"] = 0.0
         return ranking.to_dict()
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

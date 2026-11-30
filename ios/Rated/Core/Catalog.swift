@@ -125,9 +125,9 @@ final class Catalog {
 
     /// Backfill titles/posters for ids missing from the index (saved/reviewed films from an earlier session).
     func resolveUnknown(_ ids: [String]) async {
-        for id in Set(ids) where index[id] == nil {
-            if let r = await APIClient.shared.movie(id) { register([Self.movie(r)]) }
-        }
+        let missing = Array(Set(ids).filter { index[$0] == nil })
+        guard !missing.isEmpty, let rows = await APIClient.shared.movies(ids: missing) else { return }
+        register(rows.map(Self.movie))
     }
 
     /// Personalized "For you" picks with who loved them; empty for cold-start
