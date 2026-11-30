@@ -81,6 +81,12 @@ def test_seeded_movies_have_posters_and_startup_backfills_nulls(client):
     assert posters["m-002"] == "https://example.com/custom.jpg"
 
 
+def test_movies_batch_by_ids(client):
+    ids = [m["movie_id"] for m in client.get("/movies").json()[:2]]
+    body = client.get("/movies", params={"ids": ",".join(ids)}).json()
+    assert [m["movie_id"] for m in body] == ids
+
+
 def test_top_movies(client):
     """/movies/top must register before /movies/{movie_id} so 'top' isn't
     interpreted as a movie_id. Regression test for that route ordering."""

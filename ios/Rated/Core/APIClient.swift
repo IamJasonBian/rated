@@ -176,6 +176,14 @@ final class APIClient: @unchecked Sendable {
         return await call("GET", "/movies\(enc)")
     }
 
+    func movies(ids: [String]) async -> [APIMovieRef]? {
+        guard !ids.isEmpty else { return [] }
+        let qs = ids.prefix(100)
+            .map { $0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0 }
+            .joined(separator: ",")
+        return await call("GET", "/movies?ids=\(qs)")
+    }
+
     func movie(_ id: String) async -> APIMovieRef? { await call("GET", "/movies/\(esc(id))") }
 
     func topMovies(n: Int = 20) async -> [APITopMovie]? { await call("GET", "/movies/top?n=\(n)") }
