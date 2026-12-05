@@ -92,6 +92,8 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Rated API", version="0.1.0", openapi_tags=TAGS, lifespan=lifespan)
+import stream_proxy
+app.include_router(stream_proxy.router)
 
 # CORS — read allowlist from env. ALLOWED_ORIGINS in prod is a comma-separated
 # list of frontend URLs (e.g. "https://silver-salamander-08daf4.netlify.app").

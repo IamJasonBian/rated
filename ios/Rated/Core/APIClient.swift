@@ -54,6 +54,14 @@ struct APIReview: Decodable {
     var edited: Bool?
 }
 
+/// One row of the public `/movies/{id}/reviews` list.
+struct APIMovieReview: Decodable, Hashable {
+    var user_id: String
+    var rating: Int
+    var text: String
+    var username: String?
+}
+
 struct APIUsernameCheck: Decodable { var available: Bool }
 struct APITopMovie: Decodable { var movie: APIMovieRef; var avg_score: Double }
 struct APIRecommendation: Decodable { var movie: APIMovieRef; var predicted: Double; var because: [String]; var reason: String }
@@ -199,6 +207,7 @@ final class APIClient: @unchecked Sendable {
         return await call("DELETE", "/users/\(uid)/saved/\(movie.id)", token: token, as: Empty.self) != nil
     }
 
+    func movieReviews(_ movieId: String) async -> [APIMovieReview]? { await call("GET", "/movies/\(movieId)/reviews") }
     func reviews(_ uid: String, token: String) async -> [APIReview]? { await call("GET", "/users/\(uid)/reviews", token: token) }
 
     func submitReview(_ uid: String, movie: Movie, rating: Int, text: String, token: String) async -> Bool {

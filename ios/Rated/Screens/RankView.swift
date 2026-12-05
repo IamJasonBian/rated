@@ -9,6 +9,7 @@ struct RankView: View {
     let movie: Movie
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var session: RankSession?
+    @State private var committed = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -118,7 +119,7 @@ struct RankView: View {
     private func doneView(_ s: RankSession) -> some View {
         let ids = s.finalIds
         let pos = (ids.firstIndex(of: movie.id) ?? 0)
-        header("Ranked", cancel: "Close")
+        header("Ranked", cancel: "Done")
         ScrollView {
             VStack(spacing: 5) {
                 VStack(spacing: 6) {
@@ -141,11 +142,16 @@ struct RankView: View {
                     .card(radius: 12, fill: isNew ? W.accentDim : i == 0 ? W.goldDim : W.card,
                           stroke: isNew ? W.accent.opacity(0.4) : W.border, padding: 8)
                 }
-                RatedButton(title: "Save to Profile") { store.completeRank(s, movie: movie) }
+                RatedButton(title: "Done") { store.rankTarget = nil }
                     .padding(.top, 10)
                     .accessibilityIdentifier("rank-save")
             }
             .padding(.horizontal, 22).padding(.bottom, 20)
+        }
+        .onAppear {
+            guard !committed else { return }
+            committed = true
+            store.completeRank(s, movie: movie, dismiss: false)
         }
     }
 }

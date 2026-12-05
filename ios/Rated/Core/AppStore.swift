@@ -246,13 +246,16 @@ final class AppStore {
     }
 
     /// Commit a finished RankSession: persist Elo + order and send pairwise + final score to the backend.
-    func completeRank(_ session: RankSession, movie: Movie) {
+    /// Commits a finished ranking. Called automatically when the last pick
+    /// lands, so closing the result screen never drops the ranking.
+    func completeRank(_ session: RankSession, movie: Movie, dismiss: Bool = true) {
         let ids = session.finalIds
         eloScores = session.elo
         rankedIds = ids
         rankCount += 1
-        rankTarget = nil
+        if dismiss { rankTarget = nil }
         Haptics.success()
+        showToast("Saved to your profile")
         guard let uid = userId, let s = self.session else { return }
         let comparisons = session.comparisons
         let score = Elo.score(fromElo: session.elo[movie.id] ?? 1500)

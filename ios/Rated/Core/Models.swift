@@ -18,6 +18,7 @@ struct Trailer: Codable, Hashable {
 struct Movie: Identifiable, Codable {
     var id: String
     var tmdbId: Int?
+    var imdbId: String?
     var title: String
     var originalTitle: String?
     var releaseYear: Int?

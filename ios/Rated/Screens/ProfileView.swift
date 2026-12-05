@@ -43,7 +43,7 @@ struct ProfileView: View {
             Button("Delete", role: .destructive) { store.deleteReview(r); store.showToast("Review deleted") }
         } message: { _ in Text("This will remove your review. This can't be undone.") }
         .sheet(item: $editingReview) { r in
-            ReviewSheet(movie: Catalog.shared.find(r.movieId, title: r.movieTitle)!, existing: r)
+            ReviewSheet(movie: Catalog.shared.find(r.movieId, title: r.movieTitle)!, existing: r).toastHost()
         }
     }
 
