@@ -13,6 +13,7 @@ private struct TMDBVideos: Decodable { var results: [TMDBVideo] }
 
 private struct TMDBMovie: Decodable {
     var id: Int
+    var imdb_id: String?
     var title: String?
     var original_title: String?
     var original_language: String?
@@ -72,7 +73,7 @@ final class Catalog {
             .filter { $0.site == "YouTube" && ($0.type == "Trailer" || $0.type == "Teaser") }
             .enumerated().map { Trailer(title: $1.name, videoKey: $1.key, isPrimary: $0 == 0) }
         return Movie(
-            id: "tmdb-\(t.id)", tmdbId: t.id, title: t.title ?? "Untitled",
+            id: "tmdb-\(t.id)", tmdbId: t.id, imdbId: t.imdb_id, title: t.title ?? "Untitled",
             originalTitle: t.original_title,
             releaseYear: t.release_date.flatMap { Int($0.prefix(4)) },
             runtimeMinutes: t.runtime,
