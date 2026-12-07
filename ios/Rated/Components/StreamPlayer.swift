@@ -7,11 +7,28 @@ struct CoachStreamPlayer: View {
     var seekSeconds: Double? = nil
     var onClose: () -> Void
     var onError: ((String) -> Void)? = nil
+    @State private var waiting = true
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            StreamPlayerRepresentable(url: url, seekSeconds: seekSeconds, onError: onError)
-                .ignoresSafeArea()
+            StreamPlayerRepresentable(
+                url: url,
+                seekSeconds: seekSeconds,
+                onReady: { waiting = false },
+                onError: onError
+            )
+            .ignoresSafeArea()
+            if waiting {
+                VStack(spacing: 12) {
+                    ProgressView().tint(.white).scaleEffect(1.2)
+                    Text("Loading stream…")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black.opacity(0.55).ignoresSafeArea())
+                .allowsHitTesting(false)
+            }
             Button {
                 Haptics.light()
                 onClose()
@@ -26,16 +43,18 @@ struct CoachStreamPlayer: View {
             .accessibilityIdentifier("stream-close")
         }
         .background(Color.black.ignoresSafeArea())
+        .onChange(of: url) { _, _ in waiting = true }
     }
 }
 
 struct StreamPlayerRepresentable: UIViewControllerRepresentable {
     var url: URL
     var seekSeconds: Double? = nil
+    var onReady: (() -> Void)? = nil
     var onError: ((String) -> Void)?
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onError: onError)
+        Coordinator(onReady: onReady, onError: onError)
     }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
@@ -46,6 +65,7 @@ struct StreamPlayerRepresentable: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
+        context.coordinator.onReady = onReady
         context.coordinator.onError = onError
         if context.coordinator.currentURL != url {
             context.coordinator.attach(url: url, seekSeconds: seekSeconds, to: vc)
@@ -57,11 +77,14 @@ struct StreamPlayerRepresentable: UIViewControllerRepresentable {
     }
 
     final class Coordinator: NSObject {
+        var onReady: (() -> Void)?
         var onError: ((String) -> Void)?
         private(set) var currentURL: URL?
         private var statusObservation: NSKeyValueObservation?
+        private var stallTask: Task<Void, Never>?
 
-        init(onError: ((String) -> Void)?) {
+        init(onReady: (() -> Void)?, onError: ((String) -> Void)?) {
+            self.onReady = onReady
             self.onError = onError
         }
 
@@ -77,9 +100,27 @@ struct StreamPlayerRepresentable: UIViewControllerRepresentable {
             player.automaticallyWaitsToMinimizeStalling = true
             vc.player = player
             statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-                guard item.status == .failed else { return }
-                let message = item.error?.localizedDescription ?? "Couldn't play this stream"
-                DispatchQueue.main.async { self?.onError?(message) }
+                DispatchQueue.main.async {
+                    switch item.status {
+                    case .readyToPlay:
+                        self?.stallTask?.cancel()
+                        self?.onReady?()
+                    case .failed:
+                        self?.stallTask?.cancel()
+                        let message = item.error?.localizedDescription ?? "Couldn't play this stream"
+                        self?.onError?(message)
+                    default:
+                        break
+                    }
+                }
+            }
+            stallTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(funnel ? 45 : 12))
+                guard !Task.isCancelled else { return }
+                guard self?.currentURL == url else { return }
+                if item.status != .readyToPlay {
+                    self?.onError?("Stream never started — is Tailscale up, or try again on Funnel?")
+                }
             }
             if let seekSeconds, seekSeconds > 0 {
                 let t = CMTime(seconds: seekSeconds, preferredTimescale: 600)
@@ -92,6 +133,8 @@ struct StreamPlayerRepresentable: UIViewControllerRepresentable {
         }
 
         func teardown(_ vc: AVPlayerViewController) {
+            stallTask?.cancel()
+            stallTask = nil
             statusObservation?.invalidate()
             statusObservation = nil
             vc.player?.pause()

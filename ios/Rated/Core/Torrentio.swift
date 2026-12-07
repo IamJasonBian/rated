@@ -203,6 +203,32 @@ enum StreamHost {
             .appendingPathComponent(infoHash.lowercased())
     }
 
+    /// Funnel media proxy — slower than Tailscale, but reachable without phone-on-tailnet.
+    static func funnelFileURL(infoHash: String) -> URL {
+        base
+            .appendingPathComponent("stream-files")
+            .appendingPathComponent(infoHash.lowercased())
+    }
+
+    /// Prefer Tailscale streamd; fall back to Funnel when the phone can't reach coach.
+    static func resolvePlayURL(infoHash: String) async -> URL {
+        let hash = infoHash.lowercased()
+        let direct = fileURL(infoHash: hash)
+        if await canRead(direct) { return direct }
+        let funnel = funnelFileURL(infoHash: hash)
+        if await canRead(funnel) { return funnel }
+        return direct
+    }
+
+    static func canRead(_ url: URL) async -> Bool {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 2.5
+        req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else { return false }
+        return (200..<300).contains(http.statusCode)
+    }
+
     struct ReadyStream: Hashable {
         var id: String
         var name: String
@@ -278,7 +304,7 @@ enum StreamHost {
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw Failure.badResponse }
-        if let ready = playURL(from: data, infoHash: hash) { return ready }
+        if playURL(from: data, infoHash: hash) != nil { return await resolvePlayURL(infoHash: hash) }
         let deadline = Date().addingTimeInterval(8 * 60)
         while Date() < deadline {
             try Task.checkCancellation()
@@ -298,12 +324,12 @@ enum StreamHost {
             }
             await onUpdate(label)
             if status.status == "failed" { throw Failure.message(status.error?.isEmpty == false ? status.error! : "Download failed") }
-            if let ready = playURL(from: pdata, infoHash: hash) { return ready }
+            if playURL(from: pdata, infoHash: hash) != nil { return await resolvePlayURL(infoHash: hash) }
         }
         throw Failure.message("Timed out waiting for coach")
     }
 
-    /// Prefer direct streamd `/files/{hash}` over Funnel `/stream-files` for buffering.
+    /// Ready marker from streamd/Funnel JSON — caller should `resolvePlayURL` before AVPlayer.
     static func playURL(from data: Data, infoHash: String) -> URL? {
         guard let status = try? JSONDecoder().decode(Status.self, from: data),
               status.status == "ready" else { return nil }

@@ -404,10 +404,15 @@ struct MovieDetailView: View {
         guard let hash = stream.infoHash?.lowercased() else { return }
         store.recordStreamInitiation(movie: movie, stream: stream, onCoach: cached)
         if cached {
-            streamNote = nil
-            playingStream = IdentifiableURL(url: StreamHost.fileURL(infoHash: hash))
-            downloaded.insert(hash)
-            store.markPlaybackStream(infoHash: hash, status: .ready, onCoach: true)
+            streamNote = "Opening stream…"
+            prepareTask = Task { @MainActor in
+                let url = await StreamHost.resolvePlayURL(infoHash: hash)
+                guard !Task.isCancelled else { return }
+                streamNote = nil
+                playingStream = IdentifiableURL(url: url)
+                downloaded.insert(hash)
+                store.markPlaybackStream(infoHash: hash, status: .ready, onCoach: true)
+            }
             return
         }
         streamNote = "Preparing on coach…"

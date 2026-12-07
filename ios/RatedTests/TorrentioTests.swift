@@ -68,6 +68,10 @@ final class TorrentioTests: XCTestCase {
         let hash = "8b4e24d853406ec09ceaeede854777ff0c7abcf3"
         let url = StreamHost.fileURL(infoHash: hash)
         XCTAssertEqual(url.absoluteString, "http://100.83.52.15:8021/files/\(hash)")
+        XCTAssertEqual(
+            StreamHost.funnelFileURL(infoHash: hash).absoluteString,
+            "https://queensborough-4.tail70b2c1.ts.net:8443/stream-files/\(hash)"
+        )
         let ready = #"{"id":"\#(hash)","status":"ready","progress":1,"name":"a.mp4","error":"","url":null}"#
         XCTAssertEqual(StreamHost.playURL(from: Data(ready.utf8), infoHash: hash), url)
         let busy = #"{"id":"\#(hash)","status":"downloading","progress":0.5,"name":"a.mp4","error":"","url":null}"#

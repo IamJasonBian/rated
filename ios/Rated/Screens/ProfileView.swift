@@ -228,7 +228,10 @@ struct ProfileView: View {
             Spacer(minLength: 8)
             if ready, let hash = row.infoHash {
                 Chip(label: "Play", selected: true, systemImage: "play.fill", hitTarget: false) {
-                    playingFound = IdentifiableURL(url: StreamHost.fileURL(infoHash: hash))
+                    Task { @MainActor in
+                        let url = await StreamHost.resolvePlayURL(infoHash: hash)
+                        playingFound = IdentifiableURL(url: url)
+                    }
                 }
                 .accessibilityLabel("Play \(row.releaseName)")
             }
