@@ -1,4 +1,3 @@
-import AVKit
 import SwiftUI
 
 /// Movie detail (MovieDetailScreen.jsx): backdrop, trailer, rating,
@@ -10,15 +9,18 @@ struct MovieDetailView: View {
     @State private var showReview = false
     @State private var safariURL: IdentifiableURL?
     @State private var playingTrailer: Trailer?
-    @State private var playingStream: URL?
+    @State private var playingStream: IdentifiableURL?
     @State private var trailerCtl = TrailerController()
     @State private var viewerURL: IdentifiableURL?
     @State private var synopsisExpanded = false
     @State private var reviews: [APIMovieReview] = []
     @State private var streams: [TorrentStream] = []
+    @State private var downloaded: Set<String> = []
     @State private var streamFetch: StreamFetch = .idle
     @State private var pickedQuality: String?
     @State private var streamNote: String?
+    @State private var prepareTask: Task<Void, Never>?
+    @State private var jumpToStreams = false
 
     private enum StreamFetch { case idle, loading, ready, failed }
 
@@ -48,7 +50,7 @@ struct MovieDetailView: View {
                             .onTapGesture { withAnimation { synopsisExpanded.toggle() } }
                     }
                     actionRow(m)
-                    streamsSection(m)
+                    streamsSection(m).id("streams-section")
                     trailersRow(m)
                     reviewsRow
                     if !m.cast.isEmpty { castRow(m) }
@@ -59,8 +61,10 @@ struct MovieDetailView: View {
         .onChange(of: playingTrailer) { _, t in
             if t != nil { withAnimation { proxy.scrollTo("detail-top", anchor: .top) } }
         }
-        .onChange(of: playingStream) { _, url in
-            if url != nil { withAnimation { proxy.scrollTo("detail-top", anchor: .top) } }
+        .onChange(of: jumpToStreams) { _, go in
+            guard go else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo("streams-section", anchor: .top) }
+            jumpToStreams = false
         }
         }
         .background(W.bg)
@@ -70,10 +74,26 @@ struct MovieDetailView: View {
         .sheet(isPresented: $showReview) { ReviewSheet(movie: m, existing: nil).toastHost().presentationDetents([.large]) }
         .sheet(item: $safariURL) { SafariView(url: $0.url).ignoresSafeArea() }
         .fullScreenCover(item: $viewerURL) { ImageViewer(url: $0.url) }
+        .fullScreenCover(item: $playingStream) { item in
+            CoachStreamPlayer(url: item.url, onClose: {
+                playingStream = nil
+            }, onError: { message in
+                playingStream = nil
+                store.showToast(message, .error)
+            })
+        }
+        .onDisappear {
+            prepareTask?.cancel()
+            prepareTask = nil
+            streamNote = nil
+        }
         .task(id: movie.id) {
+            prepareTask?.cancel()
+            prepareTask = nil
             playingTrailer = nil
             playingStream = nil
             streams = []
+            downloaded = []
             streamFetch = .idle
             pickedQuality = nil
             streamNote = nil
@@ -83,9 +103,12 @@ struct MovieDetailView: View {
             reviews = await r ?? []
             guard let imdb = detailed.imdbId ?? movie.imdbId else { return }
             streamFetch = .loading
+            async let have = StreamHost.downloaded()
             if let found = await Torrentio.streams(imdbId: imdb) {
+                let have = await have
                 if Task.isCancelled { return }
                 streams = found
+                downloaded = have
                 streamFetch = .ready
             } else if !Task.isCancelled {
                 streamFetch = .failed
@@ -95,34 +118,8 @@ struct MovieDetailView: View {
 
     @ViewBuilder
     private func hero(_ m: Movie) -> some View {
-        if let url = playingStream { streamHero(url) }
-        else if let t = playingTrailer { trailerHero(t) }
+        if let t = playingTrailer { trailerHero(t) }
         else { posterHero(m) }
-    }
-
-    private func streamHero(_ url: URL) -> some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            HStack {
-                Text("Stream").font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
-                Spacer()
-                Button {
-                    Haptics.light()
-                    playingStream = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill").font(.title3)
-                }
-                .accessibilityLabel("Close stream")
-                .accessibilityIdentifier("stream-close")
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            StreamPlayer(url: url)
-                .aspectRatio(16 / 9, contentMode: .fit)
-                .frame(maxWidth: .infinity)
-        }
-        .frame(height: 320)
-        .background(Color.black)
     }
 
     /// Hero while a trailer plays: 16:9 player pinned to the bottom so it
@@ -191,43 +188,24 @@ struct MovieDetailView: View {
                     .shadow(radius: 10)
                     .onTapGesture { if let p = m.posterURL, let u = URL(string: p) { viewerURL = IdentifiableURL(url: u) } }
                 Spacer()
-                if let imdb = m.imdbId {
-                    Button { Haptics.light(); openStremio(imdb) } label: { heroChip("play.tv.fill", "Stremio") }
-                        .accessibilityLabel("Open in Stremio")
-                        .accessibilityIdentifier("open-stremio")
+                if m.imdbId != nil {
+                    HeroChip(label: "Streams", systemImage: "play.rectangle.fill", selected: true) {
+                        jumpToStreams = true
+                    }
+                    .accessibilityLabel("Show streams")
+                    .accessibilityIdentifier("open-streams")
                 }
                 if let t = m.primaryTrailer {
-                    Button {
+                    HeroChip(label: "Play Trailer", systemImage: "play.fill", selected: true) {
                         Haptics.medium()
                         withAnimation(.easeInOut(duration: 0.25)) { playingTrailer = t }
-                    } label: { heroChip("play.fill", "Play Trailer") }
+                    }
                     .accessibilityIdentifier("play-trailer")
                 }
             }
             .padding(.horizontal, 18).padding(.bottom, 2)
         }
         .frame(height: 260)
-    }
-
-    private func heroChip(_ icon: String, _ title: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon).font(.caption.weight(.bold))
-            Text(title).font(.subheadline.weight(.semibold))
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Capsule().fill(.black.opacity(0.6)))
-        .overlay(Capsule().stroke(.white.opacity(0.3)))
-    }
-
-    /// Opens the title in the Stremio app, or in Stremio's web player when the app is not installed.
-    private func openStremio(_ imdb: String) {
-        let path = "detail/movie/\(imdb)/\(imdb)"
-        guard let app = URL(string: "stremio:///\(path)"),
-              let web = URL(string: "https://web.stremio.com/#/\(path)") else { return }
-        UIApplication.shared.open(app) { opened in
-            if !opened { safariURL = IdentifiableURL(url: web) }
-        }
     }
 
     private func titleBlock(_ m: Movie) -> some View {
@@ -261,11 +239,19 @@ struct MovieDetailView: View {
         let saved = store.savedMovies.contains(m.id)
         let ranked = store.rankedIds.contains(m.id)
         return HStack(spacing: 8) {
-            RatedButton(title: ranked ? "Ranked" : "Rank", style: ranked ? .tinted(W.green) : .accent, small: true) { store.startRank(m) }
-                .accessibilityIdentifier("detail-rank")
-            RatedButton(title: saved ? "Saved" : "Save", style: saved ? .tinted(W.blue) : .outline, small: true) { store.toggleSaved(m) }
-                .accessibilityIdentifier("detail-save")
-            RatedButton(title: "Review", style: .outline, small: true) { showReview = true }
+            HeroChip(
+                label: ranked ? "Ranked" : "Rank",
+                systemImage: ranked ? "chart.bar.fill" : "chart.bar",
+                selected: ranked
+            ) { store.startRank(m) }
+            .accessibilityIdentifier("detail-rank")
+            HeroChip(
+                label: saved ? "Saved" : "Save",
+                systemImage: saved ? "bookmark.fill" : "bookmark",
+                selected: saved
+            ) { store.toggleSaved(m) }
+            .accessibilityIdentifier("detail-save")
+            HeroChip(label: "Review", systemImage: "text.bubble") { showReview = true }
                 .accessibilityIdentifier("detail-review")
         }
     }
@@ -361,37 +347,48 @@ struct MovieDetailView: View {
 
     private var activeBucket: String {
         if let pickedQuality, buckets.contains(pickedQuality) { return pickedQuality }
+        let have = Set(streams.filter { $0.isDownloaded(in: downloaded) }.map(\.bucket))
+        if let b = buckets.first(where: have.contains), !have.contains("1080p") { return b }
         if buckets.contains("1080p") { return "1080p" }
         return buckets.first ?? "1080p"
     }
 
     private var visibleStreams: [TorrentStream] {
-        Array(streams.filter { $0.bucket == activeBucket }.sorted { $0.seeders > $1.seeders }.prefix(8))
+        // Show twice the prior shelf so 4K / options stay useful without leaving detail.
+        Array(TorrentStream.ranked(streams.filter { $0.bucket == activeBucket }, downloaded: downloaded).prefix(16))
     }
 
     private var streamHeading: String {
         guard streamFetch == .ready, !streams.isEmpty else { return "Streams" }
         let total = streams.filter { $0.bucket == activeBucket }.count
-        return total > visibleStreams.count ? "Streams · \(visibleStreams.count) of \(total)" : "Streams · \(total)"
+        let shown = visibleStreams.count
+        if total > shown { return "Streams · \(activeBucket) · \(shown) of \(total)" }
+        return "Streams · \(activeBucket) · \(total)"
     }
 
     private func streamRow(_ s: TorrentStream) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(s.bucket).font(.caption.weight(.bold)).foregroundStyle(W.gold)
-                .frame(width: 48, alignment: .leading)
+        let have = s.isDownloaded(in: downloaded)
+        let playable = have || s.httpURL != nil || s.externalURL != nil
+        return HStack(spacing: 12) {
+            Chip(label: s.bucket, selected: have, hitTarget: false)
             VStack(alignment: .leading, spacing: 2) {
-                Text(s.releaseName).font(.subheadline.weight(.semibold)).foregroundStyle(W.text).lineLimit(2)
-                Text(streamMeta(s)).font(.footnote).foregroundStyle(W.dim).lineLimit(1)
+                Text(s.releaseName).font(.headline).foregroundStyle(W.text).lineLimit(2)
+                Text(streamMeta(s)).font(.subheadline).foregroundStyle(W.dim).lineLimit(1)
             }
             Spacer(minLength: 8)
-            Image(systemName: s.httpURL == nil && s.externalURL == nil ? "arrow.down.circle" : "play.fill")
-                .font(.caption.weight(.bold)).foregroundStyle(W.dim)
+            Image(systemName: playable ? "play.fill" : "arrow.down.circle")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(have ? W.accent : W.dim)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(radius: 10, padding: 10)
+        .card(radius: 12, padding: 10)
     }
 
     private func streamMeta(_ s: TorrentStream) -> String {
+        if s.isDownloaded(in: downloaded) {
+            var parts = ["Ready · play now", "On coach"]
+            if let size = s.size { parts.append(size) }
+            return parts.joined(separator: " · ")
+        }
         var parts = ["\(s.seeders) seeders"]
         if s.quality != s.bucket && s.quality != "Other" { parts.append(s.quality) }
         if let size = s.size { parts.append(size) }
@@ -399,33 +396,60 @@ struct MovieDetailView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func playHash(_ hash: String, fileIdx: Int?, trackers: [String] = []) {
+    private func playHash(_ stream: TorrentStream, cached: Bool) {
         Haptics.light()
+        prepareTask?.cancel()
+        playingTrailer = nil
+        let movie = m ?? movie
+        guard let hash = stream.infoHash?.lowercased() else { return }
+        store.recordStreamInitiation(movie: movie, stream: stream, onCoach: cached)
+        if cached {
+            streamNote = nil
+            playingStream = IdentifiableURL(url: StreamHost.fileURL(infoHash: hash))
+            downloaded.insert(hash)
+            store.markPlaybackStream(infoHash: hash, status: .ready, onCoach: true)
+            return
+        }
         streamNote = "Preparing on coach…"
-        Task {
+        prepareTask = Task { @MainActor in
             do {
-                let url = try await StreamHost.prepare(infoHash: hash, fileIdx: fileIdx, trackers: trackers) { note in
+                let url = try await StreamHost.prepare(
+                    infoHash: hash,
+                    fileIdx: stream.fileIdx,
+                    trackers: stream.trackers
+                ) { note in
                     streamNote = note
                 }
-                playingTrailer = nil
-                withAnimation(.easeInOut(duration: 0.25)) { playingStream = url }
+                guard !Task.isCancelled else { return }
+                streamNote = nil
+                playingStream = IdentifiableURL(url: url)
+                downloaded.insert(hash)
+                store.markPlaybackStream(infoHash: hash, status: .ready, onCoach: true)
+            } catch is CancellationError {
                 streamNote = nil
             } catch {
+                guard !Task.isCancelled else { return }
                 streamNote = nil
+                store.markPlaybackStream(infoHash: hash, status: .failed)
                 store.showToast(error.localizedDescription, .error)
             }
         }
     }
 
     private func openStream(_ s: TorrentStream) {
-        Haptics.light()
-        if let hash = s.infoHash {
-            playHash(hash, fileIdx: s.fileIdx, trackers: s.trackers)
+        if s.infoHash != nil {
+            playHash(s, cached: s.isDownloaded(in: downloaded))
             return
         }
+        Haptics.light()
+        prepareTask?.cancel()
+        prepareTask = nil
+        streamNote = nil
+        let movie = m ?? movie
+        store.recordStreamInitiation(movie: movie, stream: s, onCoach: false)
         if let url = s.httpURL {
             playingTrailer = nil
-            withAnimation(.easeInOut(duration: 0.25)) { playingStream = url }
+            playingStream = IdentifiableURL(url: url)
             return
         }
         if let url = s.externalURL {
@@ -569,17 +593,3 @@ struct ReviewSheet: View {
     }
 }
 
-private struct StreamPlayer: UIViewControllerRepresentable {
-    var url: URL
-
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let vc = AVPlayerViewController()
-        let player = AVPlayer(url: url)
-        vc.player = player
-        vc.showsPlaybackControls = true
-        player.play()
-        return vc
-    }
-
-    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {}
-}

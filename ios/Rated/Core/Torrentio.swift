@@ -65,6 +65,19 @@ struct TorrentStream: Identifiable, Hashable {
         return order.compactMap { best[$0] }
     }
 
+    /// Streams already downloaded on coach first, then by seeders.
+    static func ranked(_ streams: [TorrentStream], downloaded: Set<String>) -> [TorrentStream] {
+        streams.sorted { l, r in
+            let lHave = l.isDownloaded(in: downloaded), rHave = r.isDownloaded(in: downloaded)
+            if lHave != rHave { return lHave }
+            return l.seeders > r.seeders
+        }
+    }
+
+    func isDownloaded(in downloaded: Set<String>) -> Bool {
+        infoHash.map(downloaded.contains) ?? false
+    }
+
     static func bucket(for quality: String) -> String {
         let s = quality.lowercased()
         if s.contains("4320") || s.contains("2160") || s.contains("4k") || s.contains("uhd") { return "4K" }
@@ -154,9 +167,13 @@ private extension CharacterSet {
     static let magnetQuery = urlQueryAllowed.subtracting(.init(charactersIn: "&+"))
 }
 
-/// Coach (ann-arbor, 100.83.52.15) runs streamd. The app only plays the URL it returns.
+/// Coach (ann-arbor, 100.83.52.15) runs streamd.
+/// Control plane stays on the Funnel API; media bytes go direct to streamd on the
+/// tailnet — Funnel is too slow for 1080p (~0.2–1 MB/s vs ~70 MB/s on-box).
 enum StreamHost {
     static let base = URL(string: "https://queensborough-4.tail70b2c1.ts.net:8443")!
+    /// Direct streamd on Tailscale (not Funnel /stream-files).
+    static let playBase = URL(string: "http://100.83.52.15:8021")!
 
     struct Status: Decodable {
         var status: String
@@ -178,39 +195,118 @@ enum StreamHost {
         }
     }
 
+    /// Direct streamd file URL for a ready hash (same path prepare returns).
+    static func fileURL(infoHash: String) -> URL {
+        // Chain components — a single "files/{hash}" segment can encode the slash.
+        playBase
+            .appendingPathComponent("files")
+            .appendingPathComponent(infoHash.lowercased())
+    }
+
+    struct ReadyStream: Hashable {
+        var id: String
+        var name: String
+    }
+
+    /// Info hashes coach has fully downloaded. Prefers Funnel index; falls back to Tailscale streamd.
+    static func downloaded() async -> Set<String> {
+        Set((await readyStreams()).map(\.id))
+    }
+
+    /// Ready coach streams with release names (for Profile playback backfill).
+    static func readyStreams() async -> [ReadyStream] {
+        if let rows = await readyStreams(from: base.appendingPathComponent("streams")) { return rows }
+        if let rows = await readyStreams(from: playBase.appendingPathComponent("streams")) { return rows }
+        return []
+    }
+
+    private static func readyStreams(from url: URL) async -> [ReadyStream]? {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 5
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+        return readyStreams(from: data)
+    }
+
+    static func readyHashes(from data: Data) -> Set<String> {
+        Set(readyStreams(from: data).map(\.id))
+    }
+
+    static func readyStreams(from data: Data) -> [ReadyStream] {
+        struct Index: Decodable {
+            var streams: [Entry]
+            struct Entry: Decodable {
+                var id: String
+                var status: String
+                var name: String?
+            }
+        }
+        guard let index = try? JSONDecoder().decode(Index.self, from: data) else { return [] }
+        return index.streams.compactMap { entry in
+            guard entry.status == "ready" else { return nil }
+            return ReadyStream(id: entry.id.lowercased(), name: entry.name ?? entry.id)
+        }
+    }
+
+    /// Known movie metadata for coach-ready hashes we care about (CRA first).
+    static func movie(forReadyHash hash: String) -> Movie? {
+        switch hash.lowercased() {
+        case "8b4e24d853406ec09ceaeede854777ff0c7abcf3":
+            return Movie(
+                id: "tmdb-455207",
+                tmdbId: 455207,
+                imdbId: "tt3104988",
+                title: "Crazy Rich Asians",
+                releaseYear: 2018,
+                posterURL: "https://image.tmdb.org/t/p/w500/1XxL4LJ5WHdrcYcihEZUCgNCpAW.jpg",
+                genres: ["Comedy"]
+            )
+        default:
+            return nil
+        }
+    }
+
     static func prepare(infoHash: String, fileIdx: Int?, trackers: [String] = [], onUpdate: @MainActor (String) -> Void) async throws -> URL {
+        let hash = infoHash.lowercased()
         var req = URLRequest(url: base.appendingPathComponent("streams"))
         req.httpMethod = "POST"
         req.timeoutInterval = 20
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var body: [String: Any] = ["info_hash": infoHash]
+        var body: [String: Any] = ["info_hash": hash]
         if let fileIdx { body["file_idx"] = fileIdx }
         if !trackers.isEmpty { body["trackers"] = Array(trackers.prefix(8)) }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw Failure.badResponse }
-        if let ready = url(from: data) { return ready }
+        if let ready = playURL(from: data, infoHash: hash) { return ready }
         let deadline = Date().addingTimeInterval(8 * 60)
         while Date() < deadline {
+            try Task.checkCancellation()
             try await Task.sleep(for: .seconds(1))
-            var poll = URLRequest(url: base.appendingPathComponent("streams/\(infoHash)"))
+            try Task.checkCancellation()
+            var poll = URLRequest(url: base.appendingPathComponent("streams/\(hash)"))
             poll.timeoutInterval = 15
             let (pdata, presp) = try await URLSession.shared.data(for: poll)
             guard let phttp = presp as? HTTPURLResponse, (200..<300).contains(phttp.statusCode) else { throw Failure.badResponse }
             let status = try JSONDecoder().decode(Status.self, from: pdata)
             let pct = Int((status.progress * 100).rounded())
-            let label = status.status == "metadata" ? "Finding the file on coach…" : "Downloading on coach \(pct)%"
+            let label: String
+            switch status.status {
+            case "metadata": label = "Finding the file on coach…"
+            case "processing": label = "Preparing playback on coach…"
+            default: label = "Downloading on coach \(pct)%"
+            }
             await onUpdate(label)
             if status.status == "failed" { throw Failure.message(status.error?.isEmpty == false ? status.error! : "Download failed") }
-            if let ready = url(from: pdata) { return ready }
+            if let ready = playURL(from: pdata, infoHash: hash) { return ready }
         }
         throw Failure.message("Timed out waiting for coach")
     }
 
-    private static func url(from data: Data) -> URL? {
+    /// Prefer direct streamd `/files/{hash}` over Funnel `/stream-files` for buffering.
+    static func playURL(from data: Data, infoHash: String) -> URL? {
         guard let status = try? JSONDecoder().decode(Status.self, from: data),
-              status.status == "ready",
-              let raw = status.url else { return nil }
-        return URL(string: raw)
+              status.status == "ready" else { return nil }
+        return fileURL(infoHash: infoHash)
     }
 }

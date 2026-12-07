@@ -28,3 +28,7 @@ dist-ssr
 .env.local
 .DS_Store
 .DS_Store
+
+# Xcode local builds
+ios/DerivedData/
+ios/DerivedDataMac/

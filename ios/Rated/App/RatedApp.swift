@@ -1,4 +1,3 @@
-import AVKit
 import SwiftUI
 
 @main
@@ -38,6 +37,7 @@ struct RootView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var debugPlayURL: IdentifiableURL?
+    @State private var debugSeekSeconds: Double?
 
     var body: some View {
         @Bindable var store = store
@@ -68,34 +68,28 @@ struct RootView: View {
             RankView(movie: movie).environment(store).toastHost()
         }
         .fullScreenCover(item: $debugPlayURL) { item in
-            DebugStreamPlayer(url: item.url)
-                .ignoresSafeArea()
+            CoachStreamPlayer(
+                url: item.url,
+                seekSeconds: debugSeekSeconds,
+                onClose: { debugPlayURL = nil },
+                onError: { store.showToast($0, .error); debugPlayURL = nil }
+            )
         }
         .task {
             let args = ProcessInfo.processInfo.arguments
             guard let i = args.firstIndex(of: "-play-stream"),
                   args.indices.contains(i + 1),
                   let url = URL(string: args[i + 1]) else { return }
+            if let j = args.firstIndex(of: "-play-at"),
+               args.indices.contains(j + 1),
+               let seconds = Double(args[j + 1]), seconds > 0 {
+                debugSeekSeconds = seconds
+            }
             // Let auth / first frame settle, then open the finished coach stream.
             try? await Task.sleep(for: .milliseconds(600))
             debugPlayURL = IdentifiableURL(url: url)
         }
     }
-}
-
-private struct DebugStreamPlayer: UIViewControllerRepresentable {
-    var url: URL
-
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let vc = AVPlayerViewController()
-        let player = AVPlayer(url: url)
-        vc.player = player
-        vc.showsPlaybackControls = true
-        player.play()
-        return vc
-    }
-
-    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {}
 }
 
 struct MainTabView: View {

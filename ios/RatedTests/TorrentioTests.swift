@@ -47,6 +47,62 @@ final class TorrentioTests: XCTestCase {
         XCTAssertEqual(streams[0].bucket, "720p")
     }
 
+    func testDownloadedStreamsRankFirst() throws {
+        let json = """
+        {"streams":[
+          {"name":"Torrentio\\n1080p","title":"A\\n👤 90","infoHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+          {"name":"Torrentio\\n1080p","title":"B\\n👤 2","infoHash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+          {"name":"Torrentio\\n1080p","title":"C\\n👤 40","infoHash":"cccccccccccccccccccccccccccccccccccccccc"}
+        ]}
+        """
+        let streams = try XCTUnwrap(TorrentStream.parse(json.data(using: .utf8)!))
+        let index = #"{"streams":[{"id":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","status":"ready","progress":1,"name":"b.mp4"},{"id":"cccccccccccccccccccccccccccccccccccccccc","status":"downloading","progress":0.4,"name":"c.mp4"}]}"#
+        let have = StreamHost.readyHashes(from: Data(index.utf8))
+        XCTAssertEqual(have, ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
+        XCTAssertEqual(TorrentStream.ranked(streams, downloaded: have).map(\.seeders), [2, 90, 40])
+        XCTAssertEqual(TorrentStream.ranked(streams, downloaded: []).map(\.seeders), [90, 40, 2])
+        XCTAssertEqual(StreamHost.readyHashes(from: Data("nope".utf8)), [])
+    }
+
+    func testCachedHashBuildsPlayURLWithoutPrepare() {
+        let hash = "8b4e24d853406ec09ceaeede854777ff0c7abcf3"
+        let url = StreamHost.fileURL(infoHash: hash)
+        XCTAssertEqual(url.absoluteString, "http://100.83.52.15:8021/files/\(hash)")
+        let ready = #"{"id":"\#(hash)","status":"ready","progress":1,"name":"a.mp4","error":"","url":null}"#
+        XCTAssertEqual(StreamHost.playURL(from: Data(ready.utf8), infoHash: hash), url)
+        let busy = #"{"id":"\#(hash)","status":"downloading","progress":0.5,"name":"a.mp4","error":"","url":null}"#
+        XCTAssertNil(StreamHost.playURL(from: Data(busy.utf8), infoHash: hash))
+    }
+
+    func testReadyStreamsParsesNamesAndSkipsBusy() {
+        let index = """
+        {"streams":[
+          {"id":"8b4e24d853406ec09ceaeede854777ff0c7abcf3","status":"ready","progress":1,"name":"Crazy.Rich.Asians.2018.1080p.BluRay.H264.AAC-RARBG.mp4"},
+          {"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"downloading","progress":0.4,"name":"other.mkv"}
+        ]}
+        """
+        let ready = StreamHost.readyStreams(from: Data(index.utf8))
+        XCTAssertEqual(ready.map(\.id), ["8b4e24d853406ec09ceaeede854777ff0c7abcf3"])
+        XCTAssertEqual(ready.first?.name, "Crazy.Rich.Asians.2018.1080p.BluRay.H264.AAC-RARBG.mp4")
+        XCTAssertEqual(StreamHost.movie(forReadyHash: ready[0].id)?.title, "Crazy Rich Asians")
+    }
+
+    func testLegacyFoundStreamsMigrationKeepsOnlyOnCoach() throws {
+        let json = """
+        [
+          {"id":"a","movieId":"tmdb-1","movieTitle":"Skip Me","releaseName":"a.mkv","bucket":"1080p","quality":"1080p","seeders":1,"onCoach":false,"infoHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+          {"id":"b","movieId":"tmdb-455207","movieTitle":"Crazy Rich Asians","imdbId":"tt3104988","releaseName":"cra.mp4","bucket":"1080p","quality":"1080p","seeders":9,"onCoach":true,"infoHash":"8b4e24d853406ec09ceaeede854777ff0c7abcf3","posterURL":"https://example.com/p.jpg","foundAt":1}
+        ]
+        """
+        let rows = StreamPlaybackBackfill.playbacks(fromLegacyFoundStreams: Data(json.utf8))
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].movieId, "tmdb-455207")
+        XCTAssertEqual(rows[0].streams.count, 1)
+        XCTAssertEqual(rows[0].streams[0].infoHash, "8b4e24d853406ec09ceaeede854777ff0c7abcf3")
+        XCTAssertTrue(rows[0].streams[0].onCoach)
+        XCTAssertEqual(rows[0].streams[0].status, .ready)
+    }
+
     func testBucketsAndInvalidJSON() {
         XCTAssertEqual(TorrentStream.bucket(for: "4k DV | HDR"), "4K")
         XCTAssertEqual(TorrentStream.bucket(for: "1080p"), "1080p")

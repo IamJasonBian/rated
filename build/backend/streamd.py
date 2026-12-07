@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import struct
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,18 +31,37 @@ TRACKERS = [
     "udp://exodus.desync.com:6969/announce",
 ]
 
-VIDEO_SUFFIXES = {".mp4", ".m4v", ".mov"}
+# AVPlayer-ready containers (ISO BMFF).
+PLAYABLE_SUFFIXES = {".mp4", ".m4v", ".mov"}
+# Also download Matroska; remux to mp4 before marking ready.
+TORRENT_VIDEO_SUFFIXES = PLAYABLE_SUFFIXES | {".mkv"}
+VIDEO_SUFFIXES = PLAYABLE_SUFFIXES  # adopt/ready path still BMFF-only
 HASH_RE = re.compile(r"^[0-9a-f]{40}$")
 # Magnets that never get peers leave the UI on "Finding the file on coach…".
 METADATA_TIMEOUT_SECS = 45
+def _ffmpeg_bin() -> str:
+    import os
+    import shutil
+
+    for candidate in (
+        os.environ.get("FFMPEG"),
+        "/opt/homebrew/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+        shutil.which("ffmpeg"),
+    ):
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return "ffmpeg"
+
+
+FFMPEG = _ffmpeg_bin()
 
 
 def log(msg: str) -> None:
     print(msg, flush=True)
 
 
-def _file_looks_complete(path: Path) -> bool:
-    """Reject sparse / still-downloading files that libtorrent preallocated."""
+def _allocated_enough(path: Path) -> bool:
     try:
         st = path.stat()
     except OSError:
@@ -49,7 +69,12 @@ def _file_looks_complete(path: Path) -> bool:
     if st.st_size <= 1024 * 1024:
         return False
     allocated = st.st_blocks * 512
-    if allocated < int(st.st_size * 0.98):
+    return allocated >= int(st.st_size * 0.98)
+
+
+def _file_looks_complete(path: Path) -> bool:
+    """Reject sparse / still-downloading BMFF files that libtorrent preallocated."""
+    if not _allocated_enough(path):
         return False
     try:
         head = path.read_bytes()[:12]
@@ -57,6 +82,65 @@ def _file_looks_complete(path: Path) -> bool:
         return False
     # ISO BMFF: size(4) + 'ftyp'
     return len(head) >= 8 and head[4:8] == b"ftyp"
+
+
+def _mkv_looks_complete(path: Path) -> bool:
+    """Complete Matroska on disk (EBML header), still needs remux for AVPlayer."""
+    if path.suffix.lower() != ".mkv" or not _allocated_enough(path):
+        return False
+    try:
+        head = path.read_bytes()[:4]
+    except OSError:
+        return False
+    return head == b"\x1a\x45\xdf\xa3"
+
+
+def remux_mkv_to_mp4(path: Path) -> Path | None:
+    """Remux Matroska to a sibling mp4 with moov at the front. None on failure."""
+    out = path.with_suffix(".mp4")
+    if out.is_file() and _file_looks_complete(out):
+        return out
+    # Must end in .mp4 so ffmpeg picks the mp4 muxer (".partial" breaks -movflags).
+    tmp = out.with_name(out.stem + ".remux-tmp.mp4")
+    attempts = (
+        ["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart"],
+        # Some rips use audio codecs mp4 won't take; re-encode audio only.
+        ["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-ac", "2", "-movflags", "+faststart"],
+    )
+    last_err = ""
+    try:
+        for extra in attempts:
+            if tmp.exists():
+                tmp.unlink()
+            proc = subprocess.run(
+                [FFMPEG, "-y", "-i", str(path), *extra, "-f", "mp4", str(tmp)],
+                check=False,
+                capture_output=True,
+                timeout=60 * 60,
+            )
+            if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 1024 * 1024:
+                tmp.replace(out)
+                break
+            last_err = (proc.stderr or b"").decode("utf-8", "replace")[-500:]
+            log(f"remux attempt failed {path.name}: {last_err}")
+        else:
+            if tmp.exists():
+                tmp.unlink()
+            log(f"remux failed {path.name}: {last_err}")
+            return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"remux error {path}: {exc}")
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        return None
+    if not _file_looks_complete(out):
+        log(f"remux produced incomplete {out}")
+        return None
+    log(f"remuxed {path.name} -> {out.name}")
+    return out
 
 
 def _iter_atom_headers(path: Path):
@@ -305,27 +389,69 @@ class Engine:
         log(f"forgot {job.info_hash}")
 
     def _adopt_existing(self, job: Job) -> bool:
-        """If a complete playable file already sits under streams/{hash}, mark ready."""
+        """If a complete playable file already sits under streams/{hash}, mark ready.
+
+        Prefers an existing BMFF; otherwise remuxes a complete .mkv to .mp4.
+        """
         root = ROOT / job.info_hash
         if not root.is_dir():
             return False
-        videos = [
+        playable = [
             p for p in root.rglob("*")
-            if p.is_file() and p.suffix.lower() in VIDEO_SUFFIXES and _file_looks_complete(p)
+            if p.is_file()
+            and p.suffix.lower() in PLAYABLE_SUFFIXES
+            and _file_looks_complete(p)
+            and ".partial" not in p.name
         ]
-        if not videos:
+        if playable:
+            path = max(playable, key=lambda p: p.stat().st_size)
+            try:
+                path = ensure_faststart(path)
+            except Exception as exc:
+                log(f"faststart failed {path}: {exc}")
+            job.path = path.resolve()
+            job.name = path.name
+            job.progress = 1.0
+            job.status = "ready"
+            log(f"adopted {job.info_hash} {job.path}")
+            return True
+        mkvs = [
+            p for p in root.rglob("*")
+            if p.is_file() and _mkv_looks_complete(p)
+        ]
+        if not mkvs:
             return False
-        path = max(videos, key=lambda p: p.stat().st_size)
-        try:
-            path = ensure_faststart(path)
-        except Exception as exc:
-            log(f"faststart failed {path}: {exc}")
-        job.path = path.resolve()
-        job.name = path.name
-        job.progress = 1.0
-        job.status = "ready"
-        log(f"adopted {job.info_hash} {job.path}")
+        source = max(mkvs, key=lambda p: p.stat().st_size)
+        self._queue_remux(job, source)
+        log(f"adopt queued remux {job.info_hash} {source.name}")
         return True
+
+    def _queue_remux(self, job: Job, source: Path) -> None:
+        """Mark processing and remux off the pump/request thread (can take minutes)."""
+        if job.status == "processing":
+            return
+        job.path = source.resolve()
+        job.name = source.name
+        job.progress = 1.0
+        job.status = "processing"
+
+        def work() -> None:
+            remuxed = remux_mkv_to_mp4(source)
+            with self.lock:
+                if job.info_hash not in self.jobs:
+                    return
+                if remuxed is None:
+                    job.status = "failed"
+                    job.error = "Downloaded, but couldn't convert for playback."
+                    log(f"remux failed job {job.info_hash}")
+                    return
+                job.path = remuxed.resolve()
+                job.name = remuxed.name
+                job.progress = 1.0
+                job.status = "ready"
+                log(f"ready remux {job.info_hash} {job.path}")
+
+        threading.Thread(target=work, daemon=True, name=f"remux-{job.info_hash[:8]}").start()
 
     def index(self) -> dict:
         with self.lock:
@@ -392,7 +518,8 @@ class Engine:
 
     def _tick(self, job: Job) -> None:
         handle = job.handle
-        if job.status in {"ready", "failed"}:
+        # processing: remux thread owns the job until ready/failed.
+        if job.status in {"ready", "failed", "processing"}:
             return
         if handle is None:
             self._adopt_existing(job)
@@ -423,18 +550,24 @@ class Engine:
             or job.progress >= 1.0
             or (st.total_wanted_done >= st.total_wanted > 0)
         )
-        if complete and job.path is not None and _file_looks_complete(job.path):
-            try:
-                job.path = ensure_faststart(job.path)
-            except Exception as exc:
-                log(f"faststart failed {job.path}: {exc}")
-            job.progress = 1.0
-            job.status = "ready"
-            log(f"ready {job.info_hash} {job.path}")
-            return
-        if complete and job.path is not None and not _file_looks_complete(job.path):
+        if complete and job.path is not None:
+            suffix = job.path.suffix.lower()
+            if suffix in PLAYABLE_SUFFIXES and _file_looks_complete(job.path):
+                try:
+                    job.path = ensure_faststart(job.path)
+                except Exception as exc:
+                    log(f"faststart failed {job.path}: {exc}")
+                job.progress = 1.0
+                job.status = "ready"
+                log(f"ready {job.info_hash} {job.path}")
+                return
+            if suffix == ".mkv" and _mkv_looks_complete(job.path):
+                self._queue_remux(job, job.path)
+                return
             # libtorrent may report done before the file is fully allocated.
             job.status = "downloading"
+            return
+        if job.status == "processing":
             return
         job.status = "downloading"
 
@@ -451,9 +584,10 @@ class Engine:
         if job.file_idx is not None and 0 <= job.file_idx < count:
             chosen = entries[job.file_idx]
         else:
-            videos = [e for e in entries if Path(e[1]).suffix.lower() in VIDEO_SUFFIXES]
+            videos = [e for e in entries if Path(e[1]).suffix.lower() in TORRENT_VIDEO_SUFFIXES]
             pool = videos or entries
-            chosen = min(pool, key=lambda e: e[2])
+            # Prefer the feature (largest), matching adopt — not samples/NFOs.
+            chosen = max(pool, key=lambda e: e[2])
         index, rel, size = chosen
         priorities = [0] * count
         priorities[index] = 7
@@ -489,7 +623,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(ENGINE.index())
             return
         if path.startswith("/streams/"):
-            self._json(ENGINE.snapshot(path.rsplit("/", 1)[-1]))
+            snap = ENGINE.snapshot(path.rsplit("/", 1)[-1])
+            self._json(snap, 404 if snap.get("error") == "unknown" else 200)
             return
         if path.startswith("/files/"):
             self._file(path.rsplit("/", 1)[-1])

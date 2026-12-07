@@ -97,20 +97,60 @@ extension View {
     }
 }
 
+/// Filter / quality capsule (Profile playback buckets, stream quality, genre filters).
+/// Not the movie-detail action look — use `HeroChip` for Streams / Trailer / Rank / Save / Review.
 struct Chip: View {
     var label: String
     var selected: Bool
+    var systemImage: String? = nil
+    /// Larger tap target for filter rows; off for inline badges inside cards.
+    var hitTarget: Bool = true
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        let capsule = HStack(spacing: 6) {
+            if let systemImage {
+                Image(systemName: systemImage).font(.caption.weight(.bold))
+            }
+            Text(verbatim: label).font(.subheadline.weight(.semibold))
+        }
+        .foregroundStyle(selected ? W.accent : W.dim)
+        .padding(.horizontal, 12).padding(.vertical, 5)
+        .background(Capsule().fill(selected ? W.accentDim : W.card))
+        .overlay(Capsule().stroke(selected ? W.accent : W.border, lineWidth: 1))
+
+        if let action {
+            Button(action: { Haptics.light(); action() }) {
+                capsule
+                    .frame(minHeight: hitTarget ? 44 : 0)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        } else {
+            capsule
+                .accessibilityAddTraits(selected ? .isSelected : [])
+        }
+    }
+}
+
+/// Glass capsule for movie-detail hero + action buttons (Streams / Trailer / Rank / Save / Review).
+struct HeroChip: View {
+    var label: String
+    var systemImage: String
+    var selected: Bool = false
     var action: () -> Void
 
     var body: some View {
-        Button(action: { Haptics.light(); action() }) {
-            Text(verbatim: label).font(.subheadline.weight(.semibold))
-                .foregroundStyle(selected ? W.accent : W.dim)
-                .padding(.horizontal, 12).padding(.vertical, 5)
-                .background(Capsule().fill(selected ? W.accentDim : W.card))
-                .overlay(Capsule().stroke(selected ? W.accent : W.border, lineWidth: 1))
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage).font(.caption.weight(.bold))
+                Text(verbatim: label).font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Capsule().fill(.black.opacity(selected ? 0.78 : 0.6)))
+            .overlay(Capsule().stroke(selected ? W.accent.opacity(0.75) : .white.opacity(0.3), lineWidth: 1))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])

@@ -66,3 +66,170 @@ struct Toast: Equatable {
     var tone: Tone
     var id = UUID()
 }
+
+/// Pure helpers for migrating/backfilling Profile playbacks (not MainActor-bound).
+enum StreamPlaybackBackfill {
+    static func prioritizeCrazyRichAsians(_ rows: [StreamPlayback]) -> [StreamPlayback] {
+        let cra = rows.filter { $0.movieId == "tmdb-455207" || $0.imdbId == "tt3104988" }
+        let rest = rows.filter { $0.movieId != "tmdb-455207" && $0.imdbId != "tt3104988" }
+        return cra + rest
+    }
+
+    static func movieStub(fromCoachName name: String) -> Movie {
+        let title = name
+            .replacingOccurrences(of: #"\.(mp4|mkv|avi)$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: ".", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let slug = name.lowercased().replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
+        return Movie(id: "coach-\(slug)", title: title.isEmpty ? name : title)
+    }
+
+    static func qualityGuess(from name: String) -> String {
+        let s = name.lowercased()
+        if s.contains("2160") || s.contains("4k") || s.contains("uhd") { return "4k" }
+        if s.contains("1080") { return "1080p" }
+        if s.contains("720") { return "720p" }
+        return "Other"
+    }
+
+    /// Legacy flat finds → playbacks. Only keeps rows that were already on coach.
+    static func playbacks(fromLegacyFoundStreams data: Data) -> [StreamPlayback] {
+        struct LegacyFound: Decodable {
+            var id: String
+            var movieId: String
+            var movieTitle: String
+            var posterURL: String?
+            var imdbId: String?
+            var infoHash: String?
+            var releaseName: String
+            var bucket: String
+            var quality: String
+            var size: String?
+            var seeders: Int
+            var fileIdx: Int?
+            var trackers: [String]?
+            var foundAt: Double?
+            var onCoach: Bool?
+        }
+        guard let found = try? JSONDecoder().decode([LegacyFound].self, from: data) else { return [] }
+        let keep = found.filter { $0.onCoach == true }
+        var byMovie: [String: StreamPlayback] = [:]
+        var order: [String] = []
+        for item in keep {
+            let movie = Movie(
+                id: item.movieId,
+                imdbId: item.imdbId,
+                title: item.movieTitle,
+                posterURL: item.posterURL
+            )
+            var playback = byMovie[item.movieId] ?? StreamPlayback(
+                movie: movie,
+                startedAt: item.foundAt.map { Date(timeIntervalSinceReferenceDate: $0) } ?? .now
+            )
+            playback.movieTitle = item.movieTitle
+            playback.posterURL = item.posterURL ?? playback.posterURL
+            playback.imdbId = item.imdbId ?? playback.imdbId
+            let hash = (item.infoHash ?? item.id).lowercased()
+            var row = PlaybackStream(
+                infoHash: hash,
+                releaseName: item.releaseName,
+                bucket: item.bucket,
+                quality: item.quality,
+                fileIdx: item.fileIdx,
+                status: .ready,
+                onCoach: true,
+                initiatedAt: item.foundAt.map { Date(timeIntervalSinceReferenceDate: $0) } ?? .now
+            )
+            row.size = item.size
+            row.seeders = item.seeders
+            row.trackers = item.trackers ?? []
+            if !playback.streams.contains(where: { $0.id == row.id }) {
+                playback.streams.append(row)
+            }
+            if byMovie[item.movieId] == nil { order.append(item.movieId) }
+            byMovie[item.movieId] = playback
+        }
+        return prioritizeCrazyRichAsians(order.compactMap { byMovie[$0] })
+    }
+}
+
+/// One playback the user started for a movie. Stream rows are only added when
+/// they initiate prepare/play — not when Torrentio results are merely listed.
+struct StreamPlayback: Identifiable, Codable, Hashable {
+    var id: UUID
+    var movieId: String
+    var movieTitle: String
+    var posterURL: String?
+    var imdbId: String?
+    var startedAt: Date
+    var streams: [PlaybackStream]
+
+    init(movie: Movie, startedAt: Date = .now) {
+        id = UUID()
+        movieId = movie.id
+        movieTitle = movie.title
+        posterURL = movie.posterURL
+        imdbId = movie.imdbId
+        self.startedAt = startedAt
+        streams = []
+    }
+}
+
+/// A stream row inside a playback — created when the user taps to play/prepare.
+struct PlaybackStream: Identifiable, Codable, Hashable {
+    enum Status: String, Codable { case preparing, ready, failed }
+
+    var id: String
+    var infoHash: String?
+    var releaseName: String
+    var bucket: String
+    var quality: String
+    var size: String?
+    var seeders: Int
+    var fileIdx: Int?
+    var trackers: [String]
+    var initiatedAt: Date
+    var status: Status
+    var onCoach: Bool
+
+    init(stream: TorrentStream, status: Status, onCoach: Bool, initiatedAt: Date = .now) {
+        id = stream.id
+        infoHash = stream.infoHash
+        releaseName = stream.releaseName
+        bucket = stream.bucket
+        quality = stream.quality
+        size = stream.size
+        seeders = stream.seeders
+        fileIdx = stream.fileIdx
+        trackers = stream.trackers
+        self.initiatedAt = initiatedAt
+        self.status = status
+        self.onCoach = onCoach
+    }
+
+    /// Coach-ready row when we only have an info hash + release name (backfill).
+    init(
+        infoHash: String,
+        releaseName: String,
+        bucket: String,
+        quality: String,
+        fileIdx: Int? = 0,
+        status: Status = .ready,
+        onCoach: Bool = true,
+        initiatedAt: Date = .now
+    ) {
+        let hash = infoHash.lowercased()
+        id = "\(hash):\(fileIdx ?? 0)"
+        self.infoHash = hash
+        self.releaseName = releaseName
+        self.bucket = bucket
+        self.quality = quality
+        size = nil
+        seeders = 0
+        self.fileIdx = fileIdx
+        trackers = []
+        self.initiatedAt = initiatedAt
+        self.status = status
+        self.onCoach = onCoach
+    }
+}

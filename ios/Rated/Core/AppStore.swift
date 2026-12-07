@@ -36,6 +36,8 @@ final class AppStore {
     var rankCount = 0
     var savedMovies: Set<String> = []
     var userReviews: [UserReview] = []
+    /// Playbacks the user started; each holds stream rows they initiated.
+    var streamPlaybacks: [StreamPlayback] = [] { didSet { persistStreamPlaybacks() } }
 
     var searchHistory: [String] = []
 
@@ -53,6 +55,7 @@ final class AppStore {
     private enum Keys {
         static let auth = "rated:auth"
         static let library = "rated:library"
+        static let streamPlaybacks = "rated:streamPlaybacks"
         static let onboardingDone = "rated_onboarding_done"
     }
 
@@ -61,6 +64,7 @@ final class AppStore {
         onboardingDone = UserDefaults.standard.bool(forKey: Keys.onboardingDone)
         restoring = true
         restoreLibrary()
+        restoreStreamPlaybacks()
         restoreSession()
         restoring = false
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -143,6 +147,7 @@ final class AppStore {
         restoring = false
         userReviews = []; searchHistory = []
         savedMovies = []
+        streamPlaybacks = []
         onboardingActive = false; rankTarget = nil
     }
 
@@ -186,6 +191,7 @@ final class AppStore {
             if Set(ids) != Set(rankedIds) { rankedIds = ids }
             eloScores.merge(scores) { local, _ in local }
         }
+        await backfillPlaybacksFromCoach()
     }
 
     // MARK: - Saved / watchlist
@@ -290,6 +296,118 @@ final class AppStore {
         searchHistory = Array(([t] + searchHistory.filter { $0.lowercased() != t.lowercased() }).prefix(10))
     }
 
+    // MARK: - Stream playbacks (per user, local)
+
+    /// Record that the user initiated a stream on this movie. Creates/updates a
+    /// playback and appends a stream row (idempotent per stream id within the
+    /// latest playback for that movie).
+    func recordStreamInitiation(movie: Movie, stream: TorrentStream, onCoach: Bool) {
+        Catalog.shared.register([movie])
+        upsertPlaybackStream(
+            movie: movie,
+            row: PlaybackStream(stream: stream, status: onCoach ? .ready : .preparing, onCoach: onCoach),
+            bumpStartedAt: true
+        )
+    }
+
+    func markPlaybackStream(infoHash: String, status: PlaybackStream.Status, onCoach: Bool = false) {
+        let key = infoHash.lowercased()
+        var rows = streamPlaybacks
+        var changed = false
+        for i in rows.indices {
+            for j in rows[i].streams.indices where rows[i].streams[j].infoHash?.lowercased() == key {
+                rows[i].streams[j].status = status
+                if onCoach { rows[i].streams[j].onCoach = true }
+                changed = true
+            }
+        }
+        if changed { streamPlaybacks = rows }
+    }
+
+    /// Pull coach-ready hashes into local playbacks and mark matching rows ready.
+    /// Crazy Rich Asians is sorted to the front when present.
+    func backfillPlaybacksFromCoach() async {
+        let ready = await StreamHost.readyStreams()
+        guard !ready.isEmpty else { return }
+        let readyByHash = Dictionary(uniqueKeysWithValues: ready.map { ($0.id, $0) })
+        var rows = streamPlaybacks
+        var changed = false
+
+        for i in rows.indices {
+            for j in rows[i].streams.indices {
+                guard let hash = rows[i].streams[j].infoHash?.lowercased(),
+                      readyByHash[hash] != nil else { continue }
+                if rows[i].streams[j].status != .ready || !rows[i].streams[j].onCoach {
+                    rows[i].streams[j].status = .ready
+                    rows[i].streams[j].onCoach = true
+                    changed = true
+                }
+            }
+        }
+
+        for stream in ready {
+            if rows.contains(where: { pb in pb.streams.contains { $0.infoHash?.lowercased() == stream.id } }) {
+                continue
+            }
+            let movie = StreamHost.movie(forReadyHash: stream.id) ?? StreamPlaybackBackfill.movieStub(fromCoachName: stream.name)
+            Catalog.shared.register([movie])
+            let quality = StreamPlaybackBackfill.qualityGuess(from: stream.name)
+            let row = PlaybackStream(
+                infoHash: stream.id,
+                releaseName: stream.name,
+                bucket: TorrentStream.bucket(for: quality),
+                quality: quality
+            )
+            let idx = rows.firstIndex(where: { $0.movieId == movie.id })
+            var playback = idx.map { rows[$0] } ?? StreamPlayback(movie: movie)
+            playback.movieTitle = movie.title
+            playback.posterURL = movie.posterURL ?? playback.posterURL
+            playback.imdbId = movie.imdbId ?? playback.imdbId
+            playback.streams.insert(row, at: 0)
+            if let idx { rows.remove(at: idx) }
+            rows.insert(playback, at: 0)
+            changed = true
+        }
+
+        if changed {
+            streamPlaybacks = StreamPlaybackBackfill.prioritizeCrazyRichAsians(Array(rows.prefix(80)))
+        } else if rows != StreamPlaybackBackfill.prioritizeCrazyRichAsians(rows) {
+            streamPlaybacks = StreamPlaybackBackfill.prioritizeCrazyRichAsians(rows)
+        }
+    }
+
+    func removeStreamPlayback(_ id: UUID) {
+        streamPlaybacks.removeAll { $0.id == id }
+    }
+
+    func clearStreamPlaybacks() {
+        streamPlaybacks = []
+    }
+
+    private func upsertPlaybackStream(movie: Movie, row: PlaybackStream, bumpStartedAt: Bool) {
+        var rows = streamPlaybacks
+        let idx = rows.firstIndex(where: { $0.movieId == movie.id })
+        var playback = idx.map { rows[$0] } ?? StreamPlayback(movie: movie)
+        playback.movieTitle = movie.title
+        playback.posterURL = movie.posterURL ?? playback.posterURL
+        playback.imdbId = movie.imdbId ?? playback.imdbId
+        if bumpStartedAt { playback.startedAt = .now }
+
+        if let existing = playback.streams.firstIndex(where: { $0.id == row.id }) {
+            playback.streams[existing].status = row.status
+            playback.streams[existing].onCoach = playback.streams[existing].onCoach || row.onCoach
+            playback.streams[existing].initiatedAt = row.initiatedAt
+            playback.streams[existing].seeders = max(playback.streams[existing].seeders, row.seeders)
+        } else {
+            playback.streams.insert(row, at: 0)
+        }
+
+        if let idx { rows.remove(at: idx) }
+        rows.insert(playback, at: 0)
+        streamPlaybacks = Array(rows.prefix(80))
+    }
+
+
     // MARK: - Persistence
     // Session token lives in the Keychain; profile/library/prefs in UserDefaults.
 
@@ -344,9 +462,28 @@ final class AppStore {
         Catalog.shared.register(lib.movies ?? [])
     }
 
+    private func persistStreamPlaybacks() {
+        guard !restoring else { return }
+        UserDefaults.standard.set(try? JSONEncoder().encode(streamPlaybacks), forKey: Keys.streamPlaybacks)
+    }
+
+    private func restoreStreamPlaybacks() {
+        if let data = UserDefaults.standard.data(forKey: Keys.streamPlaybacks),
+           let rows = try? JSONDecoder().decode([StreamPlayback].self, from: data),
+           !rows.isEmpty {
+            streamPlaybacks = StreamPlaybackBackfill.prioritizeCrazyRichAsians(rows)
+        } else if let legacy = UserDefaults.standard.data(forKey: "rated:foundStreams") {
+            let migrated = StreamPlaybackBackfill.playbacks(fromLegacyFoundStreams: legacy)
+            if !migrated.isEmpty {
+                streamPlaybacks = migrated
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: "rated:foundStreams")
+    }
+
     private static func wipePersisted(keepOnboarding: Bool = false) {
         let d = UserDefaults.standard
-        for k in [Keys.auth, Keys.library] { d.removeObject(forKey: k) }
+        for k in [Keys.auth, Keys.library, Keys.streamPlaybacks, "rated:foundStreams"] { d.removeObject(forKey: k) }
         if !keepOnboarding { d.removeObject(forKey: Keys.onboardingDone) }
         Keychain.delete("session_token")
     }

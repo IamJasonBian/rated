@@ -5,8 +5,10 @@ struct ProfileView: View {
     @Environment(AppStore.self) private var store
     @State private var tab = "rankings"
     @State private var savedGenre = "All"
+    @State private var streamsBucket = "All"
     @State private var editingReview: UserReview?
     @State private var deletingReview: UserReview?
+    @State private var playingFound: IdentifiableURL?
 
     private var rankings: [Movie] { store.rankedIds.compactMap { Catalog.shared.find($0) } }
 
@@ -15,10 +17,19 @@ struct ProfileView: View {
             Group {
                 header
                 statsRow
-                UnderlineTabs(tabs: [("rankings", "Rankings"), ("saved", "Saved"), ("reviews", "Reviews")], selection: $tab)
+                UnderlineTabs(
+                    tabs: [
+                        ("rankings", "Rankings"),
+                        ("saved", "Saved"),
+                        ("playback", "Playback"),
+                        ("reviews", "Reviews"),
+                    ],
+                    selection: $tab
+                )
                 switch tab {
                 case "rankings": rankingsSection
                 case "saved": savedSection
+                case "playback": playbackSection
                 default: reviewsSection
                 }
             }
@@ -38,12 +49,22 @@ struct ProfileView: View {
             }
         }
         .refreshable { await store.hydrate() }
+        .task(id: tab) {
+            guard tab == "playback" else { return }
+            await store.backfillPlaybacksFromCoach()
+        }
         .alert("Delete this review?", isPresented: Binding(get: { deletingReview != nil }, set: { if !$0 { deletingReview = nil } }), presenting: deletingReview) { r in
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) { store.deleteReview(r); store.showToast("Review deleted") }
         } message: { _ in Text("This will remove your review. This can't be undone.") }
         .sheet(item: $editingReview) { r in
             ReviewSheet(movie: Catalog.shared.find(r.movieId, title: r.movieTitle)!, existing: r).toastHost()
+        }
+        .fullScreenCover(item: $playingFound) { item in
+            CoachStreamPlayer(url: item.url, onClose: { playingFound = nil }, onError: { message in
+                playingFound = nil
+                store.showToast(message, .error)
+            })
         }
     }
 
@@ -64,6 +85,7 @@ struct ProfileView: View {
         HStack(spacing: 8) {
             stat(rankings.count, "Ranked")
             stat(store.savedMovies.count, "Saved")
+            stat(store.streamPlaybacks.count, "Playback")
         }
     }
 
@@ -129,6 +151,103 @@ struct ProfileView: View {
         }
         .card(radius: 12, padding: 8)
         .background(NavigationLink(value: Route.movie(m)) { EmptyView() }.opacity(0))
+    }
+
+    @ViewBuilder
+    private var playbackSection: some View {
+        let buckets = ["All"] + ["4K", "1080p", "720p", "SD"].filter { b in
+            store.streamPlaybacks.contains { pb in pb.streams.contains { $0.bucket == b } }
+        }
+        let playbooks = store.streamPlaybacks.compactMap { playback -> StreamPlayback? in
+            guard streamsBucket != "All" else { return playback }
+            let rows = playback.streams.filter { $0.bucket == streamsBucket }
+            guard !rows.isEmpty else { return nil }
+            var copy = playback
+            copy.streams = rows
+            return copy
+        }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(buckets, id: \.self) { b in
+                    Chip(label: b, selected: streamsBucket == b) { streamsBucket = b }
+                        .accessibilityIdentifier("profile-stream-quality-\(b)")
+                }
+            }
+        }
+        SectionLabel(text: playbackHeading(playbacks: playbooks.count, streams: playbooks.reduce(0) { $0 + $1.streams.count }))
+        if playbooks.isEmpty {
+            EmptyStateView(title: "No playback yet", subtitle: "Tap a stream on a movie — initiated streams show up here")
+        }
+        ForEach(playbooks) { playback in
+            playbackCard(playback)
+                .swipeActions {
+                    Button("Remove", role: .destructive) { store.removeStreamPlayback(playback.id) }
+                }
+        }
+    }
+
+    private func playbackHeading(playbacks: Int, streams: Int) -> String {
+        if streamsBucket == "All" {
+            return "Playback · \(playbacks) · \(streams) streams"
+        }
+        return "Playback · \(streamsBucket) · \(streams) streams"
+    }
+
+    private func playbackCard(_ playback: StreamPlayback) -> some View {
+        let movie = Catalog.shared.find(playback.movieId, title: playback.movieTitle)
+            ?? Movie(id: playback.movieId, imdbId: playback.imdbId, title: playback.movieTitle, posterURL: playback.posterURL)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                PosterView(url: playback.posterURL ?? movie.posterURL, title: playback.movieTitle, width: 36, height: 50, radius: 6)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(playback.movieTitle).font(.headline).foregroundStyle(W.text).lineLimit(1)
+                    Text("\(playback.streams.count) stream\(playback.streams.count == 1 ? "" : "s") · \(TimeFmt.relative(playback.startedAt))")
+                        .font(.subheadline)
+                        .foregroundStyle(W.dim)
+                }
+                Spacer(minLength: 0)
+            }
+            .background(NavigationLink(value: Route.movie(movie)) { EmptyView() }.opacity(0))
+
+            ForEach(playback.streams) { row in
+                playbackStreamRow(row)
+            }
+        }
+        .card(radius: 12, padding: 12)
+        .accessibilityIdentifier("playback-\(playback.id.uuidString)")
+    }
+
+    private func playbackStreamRow(_ row: PlaybackStream) -> some View {
+        let ready = row.onCoach || row.status == .ready
+        return HStack(spacing: 10) {
+            Chip(label: row.bucket, selected: ready, hitTarget: false)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.releaseName).font(.subheadline.weight(.semibold)).foregroundStyle(W.text).lineLimit(2)
+                Text(playbackStreamMeta(row)).font(.footnote).foregroundStyle(W.dim).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if ready, let hash = row.infoHash {
+                Chip(label: "Play", selected: true, systemImage: "play.fill", hitTarget: false) {
+                    playingFound = IdentifiableURL(url: StreamHost.fileURL(infoHash: hash))
+                }
+                .accessibilityLabel("Play \(row.releaseName)")
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("playback-stream-\(row.id)")
+    }
+
+    private func playbackStreamMeta(_ row: PlaybackStream) -> String {
+        switch row.status {
+        case .ready:
+            var parts = ["Ready · play now"]
+            if let size = row.size { parts.append(size) }
+            return parts.joined(separator: " · ")
+        case .preparing:
+            return "Preparing on coach…"
+        case .failed:
+            return "Failed"
+        }
     }
 
     @ViewBuilder
