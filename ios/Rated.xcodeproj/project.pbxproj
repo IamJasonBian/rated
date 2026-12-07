@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		03D242FCCBB908322C7D87FC /* MovieDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07557786905AD0D2C8D52DB7 /* MovieDetailView.swift */; };
+		0633DB15308B4BF482FCD59D /* TaildropAck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FDD99E1FA3960F613F3FF2D /* TaildropAck.swift */; };
 		0B69B97F96187068A9456D6A /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = C19D0BA5A8005650520E60C2 /* Models.swift */; };
 		102F6808C8A7B53C2782858F /* AppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC8501C0EC1D38A08CCDE72 /* AppStore.swift */; };
 		104C30A33B8528F0DE367FD3 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = 845AE5E959EA8C7FDEB0EE4C /* Components.swift */; };
@@ -63,6 +64,7 @@
 		318B5FD5C552847B2700EE8F /* ProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileView.swift; sourceTree = "<group>"; };
 		38636BF61ED9EC7882FDB28A /* StreamPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamPlayer.swift; sourceTree = "<group>"; };
 		3C7D36032C541ED9192D81CC /* LoopingVideoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoopingVideoTests.swift; sourceTree = "<group>"; };
+		3FDD99E1FA3960F613F3FF2D /* TaildropAck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaildropAck.swift; sourceTree = "<group>"; };
 		66F9CD1DC0C01BA51613873D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		6AC95A1E8EA0C6840116C4CD /* LogicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogicTests.swift; sourceTree = "<group>"; };
 		77EC89AAEFA6C1677C7183C5 /* RatedTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RatedTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -180,6 +182,7 @@
 			isa = PBXGroup;
 			children = (
 				A72981138DCBCBEDFD402594 /* RatedApp.swift */,
+				3FDD99E1FA3960F613F3FF2D /* TaildropAck.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -349,6 +352,7 @@
 				57E1F5AC2A197BB97C8CEDBC /* RatedApp.swift in Sources */,
 				AD550A30805BED56C2B729CA /* SettingsView.swift in Sources */,
 				6318063DFE253AB210648D5D /* StreamPlayer.swift in Sources */,
+				0633DB15308B4BF482FCD59D /* TaildropAck.swift in Sources */,
 				4F7D6E8723AAD58F494137D6 /* Theme.swift in Sources */,
 				69627165B045469AC403FBB5 /* Torrentio.swift in Sources */,
 			);

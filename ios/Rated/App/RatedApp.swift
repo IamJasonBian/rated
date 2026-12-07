@@ -4,6 +4,12 @@ import SwiftUI
 struct RatedApp: App {
     @State private var store = AppStore()
 
+    init() {
+        #if DEBUG || TAILDROP
+        TaildropAck.start()
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
