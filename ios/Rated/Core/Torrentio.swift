@@ -210,6 +210,18 @@ enum StreamHost {
             .appendingPathComponent(infoHash.lowercased())
     }
 
+    /// Which URL to play for the current route. AirPlay receivers fetch the media themselves, so a
+    /// tailnet-only URL must become the public Funnel URL for the same hash while external playback is active.
+    static func routedURL(current: URL, externalActive: Bool) -> URL {
+        guard externalActive,
+              current.host == playBase.host, current.port == playBase.port,
+              current.pathComponents.dropLast().last == "files",
+              Self.isHashLike(current.lastPathComponent) else { return current }
+        return funnelFileURL(infoHash: current.lastPathComponent)
+    }
+
+    private static func isHashLike(_ s: String) -> Bool { !s.isEmpty && s.allSatisfy { $0.isHexDigit } }
+
     /// Prefer Tailscale streamd; fall back to Funnel when the phone can't reach coach.
     static func resolvePlayURL(infoHash: String) async -> URL {
         let hash = infoHash.lowercased()

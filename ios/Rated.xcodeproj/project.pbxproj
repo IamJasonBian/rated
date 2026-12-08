@@ -28,6 +28,7 @@
 		9286AF09AA29CF9F57236525 /* BrowseScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F03450D3CDF619394176CC0 /* BrowseScreens.swift */; };
 		A1DAAB6C77F6CDD44557EDEF /* TorrentioTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B72A7245E28B40189DA3441D /* TorrentioTests.swift */; };
 		AD550A30805BED56C2B729CA /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E787213219B593F975CC1842 /* SettingsView.swift */; };
+		B8C533A034BE73F02FD0A060 /* AirPlayRoutingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2DC1CBB8E62C44D789896B5 /* AirPlayRoutingTests.swift */; };
 		C02D4664B0576C0C4F99AF1C /* login-poster.jpg in Resources */ = {isa = PBXBuildFile; fileRef = C87C44F952183E6F25C6A6E7 /* login-poster.jpg */; };
 		C05483832FBAFD593CCB4370 /* AuthScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBED4E024D300758A87D893B /* AuthScreens.swift */; };
 		CC11A47AE89C7F7E28DBCEB4 /* PlaybackSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C91A1FD23C4F08ABF5DBBDCC /* PlaybackSyncTests.swift */; };
@@ -71,6 +72,7 @@
 		7F03450D3CDF619394176CC0 /* BrowseScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowseScreens.swift; sourceTree = "<group>"; };
 		845AE5E959EA8C7FDEB0EE4C /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
 		97DDF4AE5A9BCB2F17268832 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		A2DC1CBB8E62C44D789896B5 /* AirPlayRoutingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirPlayRoutingTests.swift; sourceTree = "<group>"; };
 		A480049CE725956D2964AFB1 /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClient.swift; sourceTree = "<group>"; };
 		A72981138DCBCBEDFD402594 /* RatedApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RatedApp.swift; sourceTree = "<group>"; };
 		B72A7245E28B40189DA3441D /* TorrentioTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TorrentioTests.swift; sourceTree = "<group>"; };
@@ -136,6 +138,7 @@
 		96987FC74BCAEF251A90EF22 /* RatedTests */ = {
 			isa = PBXGroup;
 			children = (
+				A2DC1CBB8E62C44D789896B5 /* AirPlayRoutingTests.swift */,
 				6AC95A1E8EA0C6840116C4CD /* LogicTests.swift */,
 				3C7D36032C541ED9192D81CC /* LoopingVideoTests.swift */,
 				C91A1FD23C4F08ABF5DBBDCC /* PlaybackSyncTests.swift */,
@@ -317,6 +320,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B8C533A034BE73F02FD0A060 /* AirPlayRoutingTests.swift in Sources */,
 				D9D0DA80C0CF15A3B57D0EA1 /* LogicTests.swift in Sources */,
 				8161E228E565BBE0CB373A57 /* LoopingVideoTests.swift in Sources */,
 				CC11A47AE89C7F7E28DBCEB4 /* PlaybackSyncTests.swift in Sources */,
