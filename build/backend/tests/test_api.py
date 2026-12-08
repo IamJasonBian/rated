@@ -81,6 +81,24 @@ def test_seeded_movies_have_posters_and_startup_backfills_nulls(client):
     assert posters["m-002"] == "https://example.com/custom.jpg"
 
 
+def test_startup_does_not_reinsert_a_deleted_seed_movie(client):
+    import api
+    from fastapi.testclient import TestClient
+    from models import MovieRow, RankingRow
+    from sqlalchemy import delete
+
+    db = api.SessionLocal()
+    db.execute(delete(RankingRow).where(RankingRow.movie_id == "m-005"))
+    db.execute(delete(MovieRow).where(MovieRow.movie_id == "m-005"))
+    db.commit()
+    db.close()
+
+    with TestClient(api.app) as c:  # re-runs startup against the populated DB
+        ids = {m["movie_id"] for m in c.get("/movies").json()}
+    assert "m-005" not in ids
+    assert "m-001" in ids
+
+
 def test_movies_batch_by_ids(client):
     ids = [m["movie_id"] for m in client.get("/movies").json()[:2]]
     body = client.get("/movies", params={"ids": ",".join(ids)}).json()
