@@ -15,6 +15,35 @@ enum APIError: Error, LocalizedError {
     }
 }
 
+/// One stream the user started, as stored per user on the server.
+struct APIPlayback: Codable, Equatable {
+    var info_hash: String
+    var movie_id: String
+    var movie_title: String
+    var poster_url: String?
+    var imdb_id: String?
+    var release_name: String
+    var quality: String
+    var bucket: String
+    var size: String?
+    var file_idx: Int?
+    var started_at: Double
+
+    init(playback: StreamPlayback, stream: PlaybackStream, startedAt: Double? = nil) {
+        info_hash = (stream.infoHash ?? stream.id).lowercased()
+        movie_id = playback.movieId
+        movie_title = playback.movieTitle
+        poster_url = playback.posterURL
+        imdb_id = playback.imdbId
+        release_name = stream.releaseName
+        quality = stream.quality
+        bucket = stream.bucket
+        size = stream.size
+        file_idx = stream.fileIdx
+        started_at = startedAt ?? stream.initiatedAt.timeIntervalSince1970
+    }
+}
+
 // MARK: - Response shapes (only the fields the app reads)
 
 struct APIUser: Decodable {
@@ -52,6 +81,14 @@ struct APIReview: Decodable {
     var text: String
     var created_at: Double?
     var edited: Bool?
+}
+
+/// One row of the public `/movies/{id}/reviews` list.
+struct APIMovieReview: Decodable, Hashable {
+    var user_id: String
+    var rating: Int
+    var text: String
+    var username: String?
 }
 
 struct APIUsernameCheck: Decodable { var available: Bool }
@@ -199,6 +236,26 @@ final class APIClient: @unchecked Sendable {
         return await call("DELETE", "/users/\(uid)/saved/\(movie.id)", token: token, as: Empty.self) != nil
     }
 
+    // MARK: Playbacks
+
+    func playbacks(_ uid: String, token: String) async -> [APIPlayback]? {
+        struct Wrapper: Decodable { var playbacks: [APIPlayback] }
+        return await call("GET", "/users/\(uid)/playbacks", token: token, as: Wrapper.self)?.playbacks
+    }
+
+    func putPlayback(_ uid: String, _ row: APIPlayback, token: String) async -> Bool {
+        await call("PUT", "/users/\(uid)/playbacks/\(row.info_hash)", body: row, token: token, as: Empty.self) != nil
+    }
+
+    func deletePlayback(_ uid: String, infoHash: String, token: String) async -> Bool {
+        await call("DELETE", "/users/\(uid)/playbacks/\(infoHash)", token: token, as: Empty.self) != nil
+    }
+
+    func clearPlaybacks(_ uid: String, token: String) async -> Bool {
+        await call("DELETE", "/users/\(uid)/playbacks", token: token, as: Empty.self) != nil
+    }
+
+    func movieReviews(_ movieId: String) async -> [APIMovieReview]? { await call("GET", "/movies/\(movieId)/reviews") }
     func reviews(_ uid: String, token: String) async -> [APIReview]? { await call("GET", "/users/\(uid)/reviews", token: token) }
 
     func submitReview(_ uid: String, movie: Movie, rating: Int, text: String, token: String) async -> Bool {

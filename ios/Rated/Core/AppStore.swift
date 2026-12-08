@@ -36,6 +36,9 @@ final class AppStore {
     var rankCount = 0
     var savedMovies: Set<String> = []
     var userReviews: [UserReview] = []
+    /// Playbacks the user started; each holds stream rows they initiated.
+    let streamCache = StreamCache.shared
+    var streamPlaybacks: [StreamPlayback] = [] { didSet { persistStreamPlaybacks() } }
 
     var searchHistory: [String] = []
 
@@ -53,6 +56,7 @@ final class AppStore {
     private enum Keys {
         static let auth = "rated:auth"
         static let library = "rated:library"
+        static let streamPlaybacks = "rated:streamPlaybacks"
         static let onboardingDone = "rated_onboarding_done"
     }
 
@@ -61,6 +65,7 @@ final class AppStore {
         onboardingDone = UserDefaults.standard.bool(forKey: Keys.onboardingDone)
         restoring = true
         restoreLibrary()
+        restoreStreamPlaybacks()
         restoreSession()
         restoring = false
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -91,7 +96,8 @@ final class AppStore {
         // Stub "sub|name|email" token accepted by the backend's AuthService when
         // GOOGLE_CLIENT_ID is unset — same dev path as App.jsx handleLogin.
         // UI-test launches get a fresh sub so every run walks the new-user path.
-        let suffix = ProcessInfo.processInfo.arguments.contains("-uitest-reset") ? "_\(UUID().uuidString.prefix(8))" : ""
+        // Every other install gets a stable one, so each phone is its own user.
+        let suffix = ProcessInfo.processInfo.arguments.contains("-uitest-reset") ? "_\(UUID().uuidString.prefix(8))" : "_\(Self.installID)"
         let idToken = provider == .apple
             ? "sub_apple_ios\(suffix)|Apple User|user@icloud.com"
             : "sub_google_ios\(suffix)|Google User|user@gmail.com"
@@ -143,6 +149,8 @@ final class AppStore {
         restoring = false
         userReviews = []; searchHistory = []
         savedMovies = []
+        streamPlaybacks = []
+        streamCache.removeAll()
         onboardingActive = false; rankTarget = nil
     }
 
@@ -186,6 +194,8 @@ final class AppStore {
             if Set(ids) != Set(rankedIds) { rankedIds = ids }
             eloScores.merge(scores) { local, _ in local }
         }
+        await syncPlaybacks()
+        await backfillPlaybacksFromCoach()
     }
 
     // MARK: - Saved / watchlist
@@ -246,13 +256,16 @@ final class AppStore {
     }
 
     /// Commit a finished RankSession: persist Elo + order and send pairwise + final score to the backend.
-    func completeRank(_ session: RankSession, movie: Movie) {
+    /// Commits a finished ranking. Called automatically when the last pick
+    /// lands, so closing the result screen never drops the ranking.
+    func completeRank(_ session: RankSession, movie: Movie, dismiss: Bool = true) {
         let ids = session.finalIds
         eloScores = session.elo
         rankedIds = ids
         rankCount += 1
-        rankTarget = nil
+        if dismiss { rankTarget = nil }
         Haptics.success()
+        showToast("Saved to your profile")
         guard let uid = userId, let s = self.session else { return }
         let comparisons = session.comparisons
         let score = Elo.score(fromElo: session.elo[movie.id] ?? 1500)
@@ -286,6 +299,93 @@ final class AppStore {
         guard t.count >= 2 else { return }
         searchHistory = Array(([t] + searchHistory.filter { $0.lowercased() != t.lowercased() }).prefix(10))
     }
+
+    // MARK: - Stream playbacks (per user; local cache synced with the server)
+
+    /// Record that the user initiated a stream on this movie. Creates/updates a
+    /// playback and appends a stream row (idempotent per stream id within the
+    /// latest playback for that movie).
+    func recordStreamInitiation(movie: Movie, stream: TorrentStream, onCoach: Bool) {
+        Catalog.shared.register([movie])
+        upsertPlaybackStream(
+            movie: movie,
+            row: PlaybackStream(stream: stream, status: onCoach ? .ready : .preparing, onCoach: onCoach),
+            bumpStartedAt: true
+        )
+        guard let uid = userId, let s = session, stream.infoHash != nil,
+              let pb = streamPlaybacks.first(where: { $0.movieId == movie.id }),
+              let row = pb.streams.first(where: { $0.id == stream.id }) else { return }
+        let body = APIPlayback(playback: pb, stream: row)
+        Task { _ = await api.putPlayback(uid, body, token: s) }  // a failed PUT is re-uploaded by the next syncPlaybacks()
+    }
+
+    /// Merge the user's server playbacks into the local list and upload local-only rows.
+    /// A failed fetch leaves the local list untouched.
+    func syncPlaybacks() async {
+        guard let uid = userId, let s = session, let server = await api.playbacks(uid, token: s) else { return }
+        let result = PlaybackSync.merge(local: streamPlaybacks, server: server)
+        if result.merged != streamPlaybacks { streamPlaybacks = result.merged }
+        for row in result.upload { _ = await api.putPlayback(uid, row, token: s) }
+    }
+
+    func markPlaybackStream(infoHash: String, status: PlaybackStream.Status, onCoach: Bool = false) {
+        let key = infoHash.lowercased()
+        var rows = streamPlaybacks
+        var changed = false
+        for i in rows.indices {
+            for j in rows[i].streams.indices where rows[i].streams[j].infoHash?.lowercased() == key {
+                rows[i].streams[j].status = status
+                if onCoach { rows[i].streams[j].onCoach = true }
+                changed = true
+            }
+        }
+        if changed { streamPlaybacks = rows }
+    }
+
+    /// Mark the user's own playbacks ready when the coach index has their hash.
+    func backfillPlaybacksFromCoach() async {
+        let ready = await StreamHost.readyStreams()
+        if let rows = StreamPlaybackBackfill.markingReady(streamPlaybacks, ready: ready) { streamPlaybacks = rows }
+    }
+
+    func removeStreamPlayback(_ id: UUID) {
+        let hashes = streamPlaybacks.first { $0.id == id }?.streams.compactMap { $0.infoHash?.lowercased() } ?? []
+        streamPlaybacks.removeAll { $0.id == id }
+        hashes.forEach { streamCache.remove(infoHash: $0) }
+        guard let uid = userId, let s = session else { return }
+        Task { for h in hashes { _ = await api.deletePlayback(uid, infoHash: h, token: s) } }
+    }
+
+    func clearStreamPlaybacks() {
+        streamPlaybacks = []
+        streamCache.removeAll()
+        guard let uid = userId, let s = session else { return }
+        Task { _ = await api.clearPlaybacks(uid, token: s) }
+    }
+
+    private func upsertPlaybackStream(movie: Movie, row: PlaybackStream, bumpStartedAt: Bool) {
+        var rows = streamPlaybacks
+        let idx = rows.firstIndex(where: { $0.movieId == movie.id })
+        var playback = idx.map { rows[$0] } ?? StreamPlayback(movie: movie)
+        playback.movieTitle = movie.title
+        playback.posterURL = movie.posterURL ?? playback.posterURL
+        playback.imdbId = movie.imdbId ?? playback.imdbId
+        if bumpStartedAt { playback.startedAt = .now }
+
+        if let existing = playback.streams.firstIndex(where: { $0.id == row.id }) {
+            playback.streams[existing].status = row.status
+            playback.streams[existing].onCoach = playback.streams[existing].onCoach || row.onCoach
+            playback.streams[existing].initiatedAt = row.initiatedAt
+            playback.streams[existing].seeders = max(playback.streams[existing].seeders, row.seeders)
+        } else {
+            playback.streams.insert(row, at: 0)
+        }
+
+        if let idx { rows.remove(at: idx) }
+        rows.insert(playback, at: 0)
+        streamPlaybacks = Array(rows.prefix(80))
+    }
+
 
     // MARK: - Persistence
     // Session token lives in the Keychain; profile/library/prefs in UserDefaults.
@@ -341,9 +441,36 @@ final class AppStore {
         Catalog.shared.register(lib.movies ?? [])
     }
 
+    private func persistStreamPlaybacks() {
+        guard !restoring else { return }
+        UserDefaults.standard.set(try? JSONEncoder().encode(streamPlaybacks), forKey: Keys.streamPlaybacks)
+    }
+
+    private func restoreStreamPlaybacks() {
+        if let data = UserDefaults.standard.data(forKey: Keys.streamPlaybacks),
+           let rows = try? JSONDecoder().decode([StreamPlayback].self, from: data),
+           !rows.isEmpty {
+            streamPlaybacks = StreamPlaybackBackfill.prioritizeCrazyRichAsians(rows)
+        } else if let legacy = UserDefaults.standard.data(forKey: "rated:foundStreams") {
+            let migrated = StreamPlaybackBackfill.playbacks(fromLegacyFoundStreams: legacy)
+            if !migrated.isEmpty {
+                streamPlaybacks = migrated
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: "rated:foundStreams")
+    }
+
+    /// Random id minted once per install; kept in the Keychain so sign-out does not change it.
+    private static var installID: String {
+        if let id = Keychain.get("install_id") { return id }
+        let id = UUID().uuidString.prefix(8).lowercased()
+        Keychain.set(id, for: "install_id")
+        return id
+    }
+
     private static func wipePersisted(keepOnboarding: Bool = false) {
         let d = UserDefaults.standard
-        for k in [Keys.auth, Keys.library] { d.removeObject(forKey: k) }
+        for k in [Keys.auth, Keys.library, Keys.streamPlaybacks, "rated:foundStreams"] { d.removeObject(forKey: k) }
         if !keepOnboarding { d.removeObject(forKey: Keys.onboardingDone) }
         Keychain.delete("session_token")
     }

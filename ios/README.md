@@ -32,7 +32,23 @@ cd ios && xcodegen generate && open Rated.xcodeproj
 
 On a physical device, set Settings → About → Developer → API base URL to your Mac's LAN IP
 (e.g. `http://192.168.1.20:8010`), or pass `-rated.apiBase <url>` as a launch argument.
-Release builds use the hosted API in `project.yml`.
+Release builds use the hosted API in `project.yml`. Debug device builds already point at the
+coach Funnel (`https://queensborough-4.tail70b2c1.ts.net:8443`).
+
+## OTA (taildrop)
+
+Dev-signed install over the tailnet — same path as Chord Coach / Postings / Allocate.
+
+```bash
+# Publish to https://great-lakes.tail70b2c1.ts.net:8443/ota/ (no phone push)
+ACK=1 ~/.claude/skills/taildrop/taildrop.sh - "$PWD" Rated com.iamjasonbian.rated
+
+# Or beam the Installs link to a phone on the tailnet (tailscale status | grep iOS)
+ACK=1 ~/.claude/skills/taildrop/taildrop.sh queensborough-leader "$PWD" Rated com.iamjasonbian.rated
+```
+
+Run from `ios/`. `ACK=1` marks launches as `installed` via `TaildropAck`. On the phone: open
+the link in Safari (Tailscale on), tap Install; trust the developer if prompted.
 
 ## Tests
 
