@@ -82,6 +82,7 @@ struct StreamPlayerRepresentable: UIViewControllerRepresentable {
         private(set) var currentURL: URL?
         private var statusObservation: NSKeyValueObservation?
         private var stallTask: Task<Void, Never>?
+        private var externalObservation: NSKeyValueObservation?
 
         init(onReady: (() -> Void)?, onError: ((String) -> Void)?) {
             self.onReady = onReady
@@ -91,28 +92,20 @@ struct StreamPlayerRepresentable: UIViewControllerRepresentable {
         func attach(url: URL, seekSeconds: Double?, to vc: AVPlayerViewController) {
             teardown(vc)
             currentURL = url
-            let item = AVPlayerItem(url: url)
-            // Short buffer on direct coach Tailscale; deep buffer only for Funnel media.
-            let host = url.host?.lowercased() ?? ""
-            let funnel = host.contains("tail70b2c1.ts.net")
-            item.preferredForwardBufferDuration = funnel ? 45 : 8
+            // Movie audio must ignore the silent switch; the default and the login video's .ambient do not.
+            let audio = AVAudioSession.sharedInstance()
+            try? audio.setCategory(.playback, mode: .moviePlayback)
+            try? audio.setActive(true)
+            let (item, funnel) = makeItem(url)
             let player = AVPlayer(playerItem: item)
             player.automaticallyWaitsToMinimizeStalling = true
+            player.allowsExternalPlayback = true
             vc.player = player
-            statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-                DispatchQueue.main.async {
-                    switch item.status {
-                    case .readyToPlay:
-                        self?.stallTask?.cancel()
-                        self?.onReady?()
-                    case .failed:
-                        self?.stallTask?.cancel()
-                        let message = item.error?.localizedDescription ?? "Couldn't play this stream"
-                        self?.onError?(message)
-                    default:
-                        break
-                    }
-                }
+            observeStatus(of: item)
+            // Tailnet URLs are unreachable from an AirPlay receiver; swap to the public URL once routed.
+            externalObservation = player.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self, weak player] _, change in
+                guard change.newValue == true else { return }
+                DispatchQueue.main.async { if let player { self?.swapForExternalPlayback(player) } }
             }
             stallTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(funnel ? 45 : 12))
@@ -132,15 +125,61 @@ struct StreamPlayerRepresentable: UIViewControllerRepresentable {
             }
         }
 
+        private func makeItem(_ url: URL) -> (AVPlayerItem, Bool) {
+            let item = AVPlayerItem(url: url)
+            // Short buffer on direct coach Tailscale; deep buffer only for Funnel media.
+            let funnel = (url.host?.lowercased() ?? "").contains("tail70b2c1.ts.net")
+            item.preferredForwardBufferDuration = funnel ? 45 : 8
+            return (item, funnel)
+        }
+
+        private func swapForExternalPlayback(_ player: AVPlayer) {
+            // External playback is starting: the stall watchdog must not fire during the item swap.
+            stallTask?.cancel()
+            stallTask = nil
+            guard let current = (player.currentItem?.asset as? AVURLAsset)?.url else { return }
+            let target = StreamHost.routedURL(current: current, externalActive: true)
+            guard target != current else { return }
+            let resume = player.currentTime()
+            let (item, _) = makeItem(target)
+            observeStatus(of: item)
+            player.replaceCurrentItem(with: item)
+            player.seek(to: resume, toleranceBefore: .zero, toleranceAfter: .zero) { _ in player.play() }
+        }
+
+        private func observeStatus(of item: AVPlayerItem) {
+            statusObservation?.invalidate()
+            statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+                DispatchQueue.main.async {
+                    switch item.status {
+                    case .readyToPlay:
+                        self?.stallTask?.cancel()
+                        self?.onReady?()
+                    case .failed:
+                        self?.stallTask?.cancel()
+                        let message = item.error?.localizedDescription ?? "Couldn't play this stream"
+                        self?.onError?(message)
+                    default:
+                        break
+                    }
+                }
+            }
+        }
+
         func teardown(_ vc: AVPlayerViewController) {
             stallTask?.cancel()
             stallTask = nil
             statusObservation?.invalidate()
             statusObservation = nil
+            externalObservation?.invalidate()
+            externalObservation = nil
+            let hadPlayer = vc.player != nil
             vc.player?.pause()
             vc.player?.replaceCurrentItem(with: nil)
             vc.player = nil
             currentURL = nil
+            // Hand the audio route back so the user's music can resume.
+            if hadPlayer { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
         }
     }
 }

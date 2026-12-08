@@ -226,6 +226,7 @@ struct ProfileView: View {
                 Text(playbackStreamMeta(row)).font(.footnote).foregroundStyle(W.dim).lineLimit(1)
             }
             Spacer(minLength: 8)
+            if let hash = row.infoHash { StreamCacheBadge(infoHash: hash) }
             if ready, let hash = row.infoHash {
                 Chip(label: "Play", selected: true, systemImage: "play.fill", hitTarget: false) {
                     Task { @MainActor in
