@@ -86,7 +86,7 @@ async def lifespan(_app: FastAPI):
             print("[seed] inserted fixture movies + 8 mock users + rankings")
         else:
             print("[startup] DB has data — skipping seed")
-            app_instance.seed_movies(db, _seed_movies())  # backfills null posters
+            app_instance.backfill_movie_posters(db, _seed_movies())
     finally:
         db.close()
     yield

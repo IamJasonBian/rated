@@ -977,9 +977,15 @@ class App:
     def seed_movies(self, db: Session, movies: list[MovieRow]) -> None:
         """Insert missing movies; fill poster_url on existing rows where it is null."""
         for m in movies:
-            row = db.get(MovieRow, m.movie_id)
-            if not row:
+            if not db.get(MovieRow, m.movie_id):
                 db.add(m)
-            elif row.poster_url is None and m.poster_url:
+        db.commit()
+        self.backfill_movie_posters(db, movies)
+
+    def backfill_movie_posters(self, db: Session, movies: list[MovieRow]) -> None:
+        """Fill poster_url on existing rows where it is null. Never inserts, so deleted movies stay deleted."""
+        for m in movies:
+            row = db.get(MovieRow, m.movie_id)
+            if row and row.poster_url is None and m.poster_url:
                 row.poster_url = m.poster_url
         db.commit()
