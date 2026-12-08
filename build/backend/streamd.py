@@ -11,6 +11,7 @@ published through the public Funnel in front of the Rated API.
 from __future__ import annotations
 
 import json
+import os
 import re
 import struct
 import subprocess
@@ -23,7 +24,7 @@ import libtorrent as lt
 
 HOST = "100.83.52.15"
 PORT = 8021
-ROOT = Path("/Users/jasonzb/work/rated-data/streams")
+ROOT = Path(os.environ.get("RATED_STREAMS_ROOT", "/Users/jasonzb/work/rated-data/streams"))
 TRACKERS = [
     "udp://tracker.opentrackr.org:1337/announce",
     "udp://open.stealth.si:80/announce",
@@ -33,14 +34,16 @@ TRACKERS = [
 
 # AVPlayer-ready containers (ISO BMFF).
 PLAYABLE_SUFFIXES = {".mp4", ".m4v", ".mov"}
-# Also download Matroska; remux to mp4 before marking ready.
-TORRENT_VIDEO_SUFFIXES = PLAYABLE_SUFFIXES | {".mkv"}
-VIDEO_SUFFIXES = PLAYABLE_SUFFIXES  # adopt/ready path still BMFF-only
+# Containers AVPlayer can't open; converted to mp4 before marking ready.
+CONVERTIBLE_SUFFIXES = {".mkv", ".avi", ".divx", ".wmv", ".flv", ".webm", ".mpg", ".mpeg", ".ts", ".m2ts"}
+TORRENT_VIDEO_SUFFIXES = PLAYABLE_SUFFIXES | CONVERTIBLE_SUFFIXES
+# Codecs AVPlayer decodes inside mp4; anything else is re-encoded.
+COPY_VIDEO_CODECS = {"h264", "hevc"}
+COPY_AUDIO_CODECS = {"aac"}
 HASH_RE = re.compile(r"^[0-9a-f]{40}$")
 # Magnets that never get peers leave the UI on "Finding the file on coach…".
 METADATA_TIMEOUT_SECS = 45
 def _ffmpeg_bin() -> str:
-    import os
     import shutil
 
     for candidate in (
@@ -55,6 +58,7 @@ def _ffmpeg_bin() -> str:
 
 
 FFMPEG = _ffmpeg_bin()
+FFPROBE = str(Path(FFMPEG).with_name("ffprobe")) if "/" in FFMPEG else "ffprobe"
 
 
 def log(msg: str) -> None:
@@ -84,10 +88,13 @@ def _file_looks_complete(path: Path) -> bool:
     return len(head) >= 8 and head[4:8] == b"ftyp"
 
 
-def _mkv_looks_complete(path: Path) -> bool:
-    """Complete Matroska on disk (EBML header), still needs remux for AVPlayer."""
-    if path.suffix.lower() != ".mkv" or not _allocated_enough(path):
+def _source_looks_complete(path: Path) -> bool:
+    """Complete non-BMFF video on disk; still needs converting for AVPlayer."""
+    suffix = path.suffix.lower()
+    if suffix not in CONVERTIBLE_SUFFIXES or not _allocated_enough(path):
         return False
+    if suffix != ".mkv":
+        return True
     try:
         head = path.read_bytes()[:4]
     except OSError:
@@ -95,41 +102,89 @@ def _mkv_looks_complete(path: Path) -> bool:
     return head == b"\x1a\x45\xdf\xa3"
 
 
-def remux_mkv_to_mp4(path: Path) -> Path | None:
-    """Remux Matroska to a sibling mp4 with moov at the front. None on failure."""
-    out = path.with_suffix(".mp4")
+def probe_codecs(path: Path) -> tuple[str, str | None] | None:
+    """(video codec, audio codec or None) of the first video/audio streams. None if unreadable."""
+    try:
+        proc = subprocess.run(
+            [FFPROBE, "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json", str(path)],
+            check=False,
+            capture_output=True,
+            timeout=120,
+        )
+        streams = json.loads(proc.stdout or b"{}").get("streams", [])
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        log(f"probe error {path}: {exc}")
+        return None
+    video = next((s.get("codec_name") for s in streams if s.get("codec_type") == "video"), None)
+    audio = next((s.get("codec_name") for s in streams if s.get("codec_type") == "audio"), None)
+    if not video:
+        log(f"probe found no video {path.name}")
+        return None
+    return video, audio
+
+
+def conversion_args(video: str, audio: str | None) -> list[str]:
+    """ffmpeg codec args that make these streams AVPlayer-playable: copy what already is, re-encode the rest."""
+    if video == "h264":
+        vargs = ["-c:v", "copy"]
+    elif video == "hevc":
+        vargs = ["-c:v", "copy", "-tag:v", "hvc1"]
+    else:
+        vargs = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
+    if audio is None:
+        aargs = ["-an"]
+    elif audio in COPY_AUDIO_CODECS:
+        aargs = ["-c:a", "copy"]
+    else:
+        aargs = ["-c:a", "aac", "-ac", "2", "-b:a", "160k"]
+    return [*vargs, *aargs]
+
+
+def plays_as_is(path: Path, codecs: tuple[str, str | None]) -> bool:
+    video, audio = codecs
+    return (
+        path.suffix.lower() in PLAYABLE_SUFFIXES
+        and video in COPY_VIDEO_CODECS
+        and (audio is None or audio in COPY_AUDIO_CODECS)
+    )
+
+
+def converted_path(path: Path) -> Path:
+    """Where the playable copy of `path` lives; a BMFF source gets a distinct sibling name."""
+    if path.suffix.lower() in PLAYABLE_SUFFIXES:
+        return path.with_name(path.stem + ".play.mp4")
+    return path.with_suffix(".mp4")
+
+
+def convert_to_mp4(path: Path) -> Path | None:
+    """Write an AVPlayer-playable mp4 next to `path` (moov at the front). None on failure."""
+    out = converted_path(path)
     if out.is_file() and _file_looks_complete(out):
         return out
+    codecs = probe_codecs(path)
+    if codecs is None:
+        return None
     # Must end in .mp4 so ffmpeg picks the mp4 muxer (".partial" breaks -movflags).
-    tmp = out.with_name(out.stem + ".remux-tmp.mp4")
-    attempts = (
-        ["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart"],
-        # Some rips use audio codecs mp4 won't take; re-encode audio only.
-        ["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-ac", "2", "-movflags", "+faststart"],
-    )
-    last_err = ""
+    tmp = out.with_name(out.stem + ".convert-tmp.mp4")
+    args = ["-map", "0:v:0", "-map", "0:a:0?", *conversion_args(*codecs), "-movflags", "+faststart"]
     try:
-        for extra in attempts:
+        if tmp.exists():
+            tmp.unlink()
+        proc = subprocess.run(
+            [FFMPEG, "-y", "-i", str(path), *args, "-f", "mp4", str(tmp)],
+            check=False,
+            capture_output=True,
+            timeout=3 * 60 * 60,
+        )
+        if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 1024 * 1024:
+            err = (proc.stderr or b"").decode("utf-8", "replace")[-500:]
+            log(f"convert failed {path.name} {codecs}: {err}")
             if tmp.exists():
                 tmp.unlink()
-            proc = subprocess.run(
-                [FFMPEG, "-y", "-i", str(path), *extra, "-f", "mp4", str(tmp)],
-                check=False,
-                capture_output=True,
-                timeout=60 * 60,
-            )
-            if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 1024 * 1024:
-                tmp.replace(out)
-                break
-            last_err = (proc.stderr or b"").decode("utf-8", "replace")[-500:]
-            log(f"remux attempt failed {path.name}: {last_err}")
-        else:
-            if tmp.exists():
-                tmp.unlink()
-            log(f"remux failed {path.name}: {last_err}")
             return None
+        tmp.replace(out)
     except (OSError, subprocess.SubprocessError) as exc:
-        log(f"remux error {path}: {exc}")
+        log(f"convert error {path}: {exc}")
         try:
             if tmp.exists():
                 tmp.unlink()
@@ -137,9 +192,9 @@ def remux_mkv_to_mp4(path: Path) -> Path | None:
             pass
         return None
     if not _file_looks_complete(out):
-        log(f"remux produced incomplete {out}")
+        log(f"convert produced incomplete {out}")
         return None
-    log(f"remuxed {path.name} -> {out.name}")
+    log(f"converted {path.name} {codecs} -> {out.name}")
     return out
 
 
@@ -389,45 +444,40 @@ class Engine:
         log(f"forgot {job.info_hash}")
 
     def _adopt_existing(self, job: Job) -> bool:
-        """If a complete playable file already sits under streams/{hash}, mark ready.
-
-        Prefers an existing BMFF; otherwise remuxes a complete .mkv to .mp4.
-        """
+        """If a complete video already sits under streams/{hash}, mark it ready or queue its conversion."""
         root = ROOT / job.info_hash
         if not root.is_dir():
             return False
-        playable = [
-            p for p in root.rglob("*")
-            if p.is_file()
-            and p.suffix.lower() in PLAYABLE_SUFFIXES
-            and _file_looks_complete(p)
-            and ".partial" not in p.name
+        files = [p for p in root.rglob("*") if p.is_file() and ".convert-tmp" not in p.name and ".partial" not in p.name]
+        complete = [
+            p for p in files
+            if (p.suffix.lower() in PLAYABLE_SUFFIXES and _file_looks_complete(p)) or _source_looks_complete(p)
         ]
-        if playable:
-            path = max(playable, key=lambda p: p.stat().st_size)
-            try:
-                path = ensure_faststart(path)
-            except Exception as exc:
-                log(f"faststart failed {path}: {exc}")
-            job.path = path.resolve()
-            job.name = path.name
-            job.progress = 1.0
-            job.status = "ready"
-            log(f"adopted {job.info_hash} {job.path}")
-            return True
-        mkvs = [
-            p for p in root.rglob("*")
-            if p.is_file() and _mkv_looks_complete(p)
-        ]
-        if not mkvs:
+        if not complete:
             return False
-        source = max(mkvs, key=lambda p: p.stat().st_size)
-        self._queue_remux(job, source)
-        log(f"adopt queued remux {job.info_hash} {source.name}")
+        source = max(complete, key=lambda p: p.stat().st_size)
+        self._finish(job, source)
+        log(f"adopted {job.info_hash} {source.name} -> {job.status}")
         return True
 
-    def _queue_remux(self, job: Job, source: Path) -> None:
-        """Mark processing and remux off the pump/request thread (can take minutes)."""
+    def _finish(self, job: Job, source: Path) -> None:
+        """A complete download becomes ready when it plays as is, otherwise it is converted first."""
+        codecs = probe_codecs(source)
+        if codecs is not None and plays_as_is(source, codecs):
+            try:
+                source = ensure_faststart(source)
+            except Exception as exc:
+                log(f"faststart failed {source}: {exc}")
+            job.path = source.resolve()
+            job.name = source.name
+            job.progress = 1.0
+            job.status = "ready"
+            log(f"ready {job.info_hash} {job.path}")
+            return
+        self._queue_convert(job, source)
+
+    def _queue_convert(self, job: Job, source: Path) -> None:
+        """Mark processing and convert off the pump/request thread (can take minutes)."""
         if job.status == "processing":
             return
         job.path = source.resolve()
@@ -436,22 +486,22 @@ class Engine:
         job.status = "processing"
 
         def work() -> None:
-            remuxed = remux_mkv_to_mp4(source)
+            remuxed = convert_to_mp4(source)
             with self.lock:
                 if job.info_hash not in self.jobs:
                     return
                 if remuxed is None:
                     job.status = "failed"
                     job.error = "Downloaded, but couldn't convert for playback."
-                    log(f"remux failed job {job.info_hash}")
+                    log(f"convert failed job {job.info_hash}")
                     return
                 job.path = remuxed.resolve()
                 job.name = remuxed.name
                 job.progress = 1.0
                 job.status = "ready"
-                log(f"ready remux {job.info_hash} {job.path}")
+                log(f"ready converted {job.info_hash} {job.path}")
 
-        threading.Thread(target=work, daemon=True, name=f"remux-{job.info_hash[:8]}").start()
+        threading.Thread(target=work, daemon=True, name=f"convert-{job.info_hash[:8]}").start()
 
     def index(self) -> dict:
         with self.lock:
@@ -518,7 +568,7 @@ class Engine:
 
     def _tick(self, job: Job) -> None:
         handle = job.handle
-        # processing: remux thread owns the job until ready/failed.
+        # processing: convert thread owns the job until ready/failed.
         if job.status in {"ready", "failed", "processing"}:
             return
         if handle is None:
@@ -551,18 +601,9 @@ class Engine:
             or (st.total_wanted_done >= st.total_wanted > 0)
         )
         if complete and job.path is not None:
-            suffix = job.path.suffix.lower()
-            if suffix in PLAYABLE_SUFFIXES and _file_looks_complete(job.path):
-                try:
-                    job.path = ensure_faststart(job.path)
-                except Exception as exc:
-                    log(f"faststart failed {job.path}: {exc}")
-                job.progress = 1.0
-                job.status = "ready"
-                log(f"ready {job.info_hash} {job.path}")
-                return
-            if suffix == ".mkv" and _mkv_looks_complete(job.path):
-                self._queue_remux(job, job.path)
+            bmff = job.path.suffix.lower() in PLAYABLE_SUFFIXES and _file_looks_complete(job.path)
+            if bmff or _source_looks_complete(job.path):
+                self._finish(job, job.path)
                 return
             # libtorrent may report done before the file is fully allocated.
             job.status = "downloading"
