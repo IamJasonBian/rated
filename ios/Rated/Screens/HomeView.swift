@@ -10,28 +10,34 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                header
-                if !loaded {
-                    skeleton
-                } else if highlights.isEmpty {
-                    errorBanner
-                } else {
-                    if !forYou.isEmpty {
-                        SectionLabel(text: "For you")
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(alignment: .top, spacing: 10) {
-                                ForEach(forYou, id: \.movie.id) { rec in forYouCard(rec.movie, because: rec.because) }
+                Group {
+                    header
+                    if !loaded {
+                        skeleton
+                    } else if highlights.isEmpty {
+                        errorBanner
+                    } else {
+                        if !forYou.isEmpty {
+                            SectionLabel(text: "For you")
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(alignment: .top, spacing: 10) {
+                                    ForEach(forYou, id: \.movie.id) { rec in forYouCard(rec.movie, because: rec.because) }
+                                }
                             }
+                            .accessibilityIdentifier("home-for-you")
                         }
-                        .accessibilityIdentifier("home-for-you")
-                    }
-                    SectionLabel(text: "Highlights")
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 10)], spacing: 14) {
-                        ForEach(highlights) { m in highlightCard(m) }
+                        SectionLabel(text: "Highlights")
                     }
                 }
+                .padding(.horizontal, 18)
+                if loaded, !highlights.isEmpty {
+                    // Poster wall: full-bleed, square corners, hairline gaps.
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: Self.wallGap)], spacing: Self.wallGap) {
+                        ForEach(highlights) { m in wallPoster(m) }
+                    }
+                    .accessibilityIdentifier("home-highlights")
+                }
             }
-            .padding(.horizontal, 18)
             .padding(.bottom, 24)
         }
         .background(W.bg)
@@ -98,28 +104,37 @@ struct HomeView: View {
         .card(radius: 12, fill: W.orangeDim, stroke: W.orange.opacity(0.4), padding: 10)
     }
 
-    private func highlightCard(_ m: Movie) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            NavigationLink(value: Route.movie(m)) {
-                PosterView(url: m.posterURL, title: m.title, width: 105, height: 148, radius: 12)
-                    .overlay(alignment: .topLeading) {
-                        if let r = m.trendingRank, r <= 3 {
-                            Text("#\(r)").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Capsule().fill(W.accent)).padding(6)
-                        }
+    private static let wallGap: CGFloat = 2
+
+    private func wallPoster(_ m: Movie) -> some View {
+        let saved = store.savedMovies.contains(m.id)
+        return NavigationLink(value: Route.movie(m)) {
+            Color.clear
+                .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                .overlay {
+                    GeometryReader { g in
+                        PosterView(url: m.posterURL, title: m.title, width: g.size.width, height: g.size.height, radius: 0)
                     }
-            }
-            .accessibilityIdentifier("highlight-\(m.id)")
-            VStack(alignment: .leading, spacing: 4) {
-                Text(m.title).font(.subheadline.weight(.semibold)).foregroundStyle(W.text).lineLimit(1)
-                Button { store.toggleSaved(m) } label: {
-                    Text(store.savedMovies.contains(m.id) ? "Saved" : "Save").font(.subheadline).foregroundStyle(store.savedMovies.contains(m.id) ? W.blue : W.dim)
                 }
-                .hitArea()
-                .accessibilityLabel(store.savedMovies.contains(m.id) ? "Unsave \(m.title)" : "Save \(m.title)")
-            }
-            .frame(width: 105)
+                .overlay(alignment: .topLeading) {
+                    if let r = m.trendingRank, r <= 3 {
+                        Text("#\(r)").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Capsule().fill(W.accent)).padding(6)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if saved {
+                        Image(systemName: "bookmark.fill").font(.caption.weight(.semibold)).foregroundStyle(.white)
+                            .padding(5).background(Circle().fill(W.blue)).padding(6)
+                    }
+                }
         }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(saved ? "Unsave" : "Save", systemImage: saved ? "bookmark.slash" : "bookmark") { store.toggleSaved(m) }
+        }
+        .accessibilityLabel(m.title)
+        .accessibilityIdentifier("highlight-\(m.id)")
     }
 }
