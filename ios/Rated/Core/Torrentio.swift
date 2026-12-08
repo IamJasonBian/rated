@@ -274,24 +274,6 @@ enum StreamHost {
         }
     }
 
-    /// Known movie metadata for coach-ready hashes we care about (CRA first).
-    static func movie(forReadyHash hash: String) -> Movie? {
-        switch hash.lowercased() {
-        case "8b4e24d853406ec09ceaeede854777ff0c7abcf3":
-            return Movie(
-                id: "tmdb-455207",
-                tmdbId: 455207,
-                imdbId: "tt3104988",
-                title: "Crazy Rich Asians",
-                releaseYear: 2018,
-                posterURL: "https://image.tmdb.org/t/p/w500/1XxL4LJ5WHdrcYcihEZUCgNCpAW.jpg",
-                genres: ["Comedy"]
-            )
-        default:
-            return nil
-        }
-    }
-
     static func prepare(infoHash: String, fileIdx: Int?, trackers: [String] = [], onUpdate: @MainActor (String) -> Void) async throws -> URL {
         let hash = infoHash.lowercased()
         var req = URLRequest(url: base.appendingPathComponent("streams"))

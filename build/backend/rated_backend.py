@@ -34,6 +34,7 @@ from models import (
     UserRow, MovieRow, RankingRow, PairwiseRow,
     WatchlistRow, SavedRow, ReviewRow, FollowRow, SessionRow,
     NotificationRow, ReportRow, FeedLikeRow, FeedReplyRow, RecordRow,
+    StreamPlaybackRow,
 )
 
 
@@ -962,6 +963,7 @@ class App:
         db.execute(delete(PairwiseRow).where(PairwiseRow.user_id == user_id))
         db.execute(delete(WatchlistRow).where(WatchlistRow.user_id == user_id))
         db.execute(delete(SavedRow).where(SavedRow.user_id == user_id))
+        db.execute(delete(StreamPlaybackRow).where(StreamPlaybackRow.user_id == user_id))
         db.execute(delete(ReviewRow).where(ReviewRow.user_id == user_id))
         db.execute(delete(FollowRow).where(
             (FollowRow.follower_id == user_id) | (FollowRow.followee_id == user_id)
