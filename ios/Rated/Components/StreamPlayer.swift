@@ -91,6 +91,10 @@ struct StreamPlayerRepresentable: UIViewControllerRepresentable {
         func attach(url: URL, seekSeconds: Double?, to vc: AVPlayerViewController) {
             teardown(vc)
             currentURL = url
+            // Movie audio must ignore the silent switch; the default and the login video's .ambient do not.
+            let audio = AVAudioSession.sharedInstance()
+            try? audio.setCategory(.playback, mode: .moviePlayback)
+            try? audio.setActive(true)
             let item = AVPlayerItem(url: url)
             // Short buffer on direct coach Tailscale; deep buffer only for Funnel media.
             let host = url.host?.lowercased() ?? ""
@@ -137,10 +141,13 @@ struct StreamPlayerRepresentable: UIViewControllerRepresentable {
             stallTask = nil
             statusObservation?.invalidate()
             statusObservation = nil
+            let hadPlayer = vc.player != nil
             vc.player?.pause()
             vc.player?.replaceCurrentItem(with: nil)
             vc.player = nil
             currentURL = nil
+            // Hand the audio route back so the user's music can resume.
+            if hadPlayer { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
         }
     }
 }
