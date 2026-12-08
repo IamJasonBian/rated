@@ -37,6 +37,7 @@ final class AppStore {
     var savedMovies: Set<String> = []
     var userReviews: [UserReview] = []
     /// Playbacks the user started; each holds stream rows they initiated.
+    let streamCache = StreamCache.shared
     var streamPlaybacks: [StreamPlayback] = [] { didSet { persistStreamPlaybacks() } }
 
     var searchHistory: [String] = []
@@ -149,6 +150,7 @@ final class AppStore {
         userReviews = []; searchHistory = []
         savedMovies = []
         streamPlaybacks = []
+        streamCache.removeAll()
         onboardingActive = false; rankTarget = nil
     }
 
@@ -349,12 +351,14 @@ final class AppStore {
     func removeStreamPlayback(_ id: UUID) {
         let hashes = streamPlaybacks.first { $0.id == id }?.streams.compactMap { $0.infoHash?.lowercased() } ?? []
         streamPlaybacks.removeAll { $0.id == id }
+        hashes.forEach { streamCache.remove(infoHash: $0) }
         guard let uid = userId, let s = session else { return }
         Task { for h in hashes { _ = await api.deletePlayback(uid, infoHash: h, token: s) } }
     }
 
     func clearStreamPlaybacks() {
         streamPlaybacks = []
+        streamCache.removeAll()
         guard let uid = userId, let s = session else { return }
         Task { _ = await api.clearPlaybacks(uid, token: s) }
     }

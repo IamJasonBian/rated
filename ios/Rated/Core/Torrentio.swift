@@ -222,14 +222,23 @@ enum StreamHost {
 
     private static func isHashLike(_ s: String) -> Bool { !s.isEmpty && s.allSatisfy { $0.isHexDigit } }
 
-    /// Prefer Tailscale streamd; fall back to Funnel when the phone can't reach coach.
+    /// Local copy when the stream is cached; otherwise the network URL. Starts a download when caching is on.
     static func resolvePlayURL(infoHash: String) async -> URL {
         let hash = infoHash.lowercased()
-        let direct = fileURL(infoHash: hash)
+        return await StreamCache.playURL(infoHash: hash) {
+            let source = await reachableURL(infoHash: hash)
+            if let source { await StreamCache.shared.noteStreamPlayed(infoHash: hash, source: source) }
+            return source ?? fileURL(infoHash: hash)
+        }
+    }
+
+    /// Prefer Tailscale streamd; fall back to Funnel when the phone can't reach coach. Nil when neither answers.
+    static func reachableURL(infoHash: String) async -> URL? {
+        let direct = fileURL(infoHash: infoHash)
         if await canRead(direct) { return direct }
-        let funnel = funnelFileURL(infoHash: hash)
+        let funnel = funnelFileURL(infoHash: infoHash)
         if await canRead(funnel) { return funnel }
-        return direct
+        return nil
     }
 
     static func canRead(_ url: URL) async -> Bool {
