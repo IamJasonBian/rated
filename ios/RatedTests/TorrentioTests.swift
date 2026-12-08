@@ -88,7 +88,6 @@ final class TorrentioTests: XCTestCase {
         let ready = StreamHost.readyStreams(from: Data(index.utf8))
         XCTAssertEqual(ready.map(\.id), ["8b4e24d853406ec09ceaeede854777ff0c7abcf3"])
         XCTAssertEqual(ready.first?.name, "Crazy.Rich.Asians.2018.1080p.BluRay.H264.AAC-RARBG.mp4")
-        XCTAssertEqual(StreamHost.movie(forReadyHash: ready[0].id)?.title, "Crazy Rich Asians")
     }
 
     func testLegacyFoundStreamsMigrationKeepsOnlyOnCoach() throws {

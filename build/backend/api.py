@@ -31,7 +31,7 @@ from pydantic import BaseModel
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
-from sqlalchemy import select, func, or_, text
+from sqlalchemy import delete, select, func, or_, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -40,7 +40,7 @@ import httpx
 import presign
 from db import get_db, init_db, SessionLocal
 from logging_config import configure_logging, get_logger, init_sentry
-from models import FollowRow, MovieRow, RankingRow, ReviewRow, UserRow
+from models import FollowRow, MovieRow, RankingRow, ReviewRow, StreamPlaybackRow, UserRow
 from rated_backend import App, Movie
 import recommend
 import tickets
@@ -62,6 +62,7 @@ TAGS = [
     {"name": "Rankings",  "description": "1–10 scores. One per (user, movie). Upsert semantics."},
     {"name": "Watchlist", "description": "Plan-to-watch list."},
     {"name": "Saved",     "description": "Bookmarks."},
+    {"name": "Playbacks", "description": "Streams each user started."},
     {"name": "Reviews",   "description": "Written reviews. One per (user, movie)."},
     {"name": "Feed",      "description": "Activity from followed users."},
     {"name": "TMDB",      "description": "Cached proxy to The Movie Database. Frontend should call these instead of api.themoviedb.org so the API key stays server-side."},
@@ -85,7 +86,7 @@ async def lifespan(_app: FastAPI):
             print("[seed] inserted fixture movies + 8 mock users + rankings")
         else:
             print("[startup] DB has data — skipping seed")
-            app_instance.seed_movies(db, _seed_movies())  # backfills null posters
+            app_instance.backfill_movie_posters(db, _seed_movies())
     finally:
         db.close()
     yield
@@ -365,6 +366,18 @@ class UsernameClaimRequest(BaseModel):
 class SavedAddRequest(BaseModel):
     movie_id: str
     movie_meta: Optional[MovieMeta] = None
+
+class PlaybackPutRequest(BaseModel):
+    movie_id: str
+    movie_title: str
+    poster_url: Optional[str] = None
+    imdb_id: Optional[str] = None
+    release_name: str
+    quality: str
+    bucket: str
+    size: Optional[str] = None
+    file_idx: Optional[int] = None
+    started_at: Optional[float] = None
 
 class ReviewSubmitRequest(BaseModel):
     movie_id: str
@@ -1108,6 +1121,81 @@ def get_saved(user_id: str, limit: int = 50, offset: int = 0,
               db: Session = Depends(get_db)):
     lim, off = _clamp_pagination(limit, offset)
     return app_instance.saved_service.get(db, user_id, limit=lim, offset=off)
+
+
+# ─── Playbacks (streams a user started) ──────────────────────────────────────
+
+_PLAYBACK_FIELDS = (
+    "info_hash", "movie_id", "movie_title", "poster_url", "imdb_id",
+    "release_name", "quality", "bucket", "size", "file_idx", "started_at",
+)
+
+
+@app.get("/users/{user_id}/playbacks", tags=["Playbacks"])
+def get_playbacks(
+    user_id: str,
+    _: UserRow = Depends(require_self),
+    db: Session = Depends(get_db),
+):
+    rows = db.execute(
+        select(StreamPlaybackRow)
+        .where(StreamPlaybackRow.user_id == user_id)
+        .order_by(StreamPlaybackRow.started_at.desc())
+    ).scalars()
+    return {"playbacks": [{f: getattr(r, f) for f in _PLAYBACK_FIELDS} for r in rows]}
+
+
+@app.put("/users/{user_id}/playbacks/{info_hash}", tags=["Playbacks"])
+def put_playback(
+    user_id: str,
+    info_hash: str,
+    body: PlaybackPutRequest,
+    _: UserRow = Depends(require_self),
+    db: Session = Depends(get_db),
+):
+    h = stream_proxy._hash(info_hash)
+    row = db.execute(
+        select(StreamPlaybackRow).where(
+            StreamPlaybackRow.user_id == user_id, StreamPlaybackRow.info_hash == h
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = StreamPlaybackRow(user_id=user_id, info_hash=h)
+        db.add(row)
+    for f in _PLAYBACK_FIELDS[1:-1]:
+        setattr(row, f, getattr(body, f))
+    if body.started_at is not None:
+        row.started_at = body.started_at
+    elif row.started_at is None:
+        row.started_at = time.time()
+    db.commit()
+    return {"ok": True, "info_hash": h}
+
+
+@app.delete("/users/{user_id}/playbacks/{info_hash}", tags=["Playbacks"])
+def delete_playback(
+    user_id: str,
+    info_hash: str,
+    _: UserRow = Depends(require_self),
+    db: Session = Depends(get_db),
+):
+    h = stream_proxy._hash(info_hash)
+    db.execute(delete(StreamPlaybackRow).where(
+        StreamPlaybackRow.user_id == user_id, StreamPlaybackRow.info_hash == h
+    ))
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/users/{user_id}/playbacks", tags=["Playbacks"])
+def clear_playbacks(
+    user_id: str,
+    _: UserRow = Depends(require_self),
+    db: Session = Depends(get_db),
+):
+    db.execute(delete(StreamPlaybackRow).where(StreamPlaybackRow.user_id == user_id))
+    db.commit()
+    return {"ok": True}
 
 
 # ─── Reviews ─────────────────────────────────────────────────────────────────

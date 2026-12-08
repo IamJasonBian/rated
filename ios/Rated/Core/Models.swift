@@ -75,21 +75,23 @@ enum StreamPlaybackBackfill {
         return cra + rest
     }
 
-    static func movieStub(fromCoachName name: String) -> Movie {
-        let title = name
-            .replacingOccurrences(of: #"\.(mp4|mkv|avi)$"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: ".", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let slug = name.lowercased().replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
-        return Movie(id: "coach-\(slug)", title: title.isEmpty ? name : title)
-    }
-
-    static func qualityGuess(from name: String) -> String {
-        let s = name.lowercased()
-        if s.contains("2160") || s.contains("4k") || s.contains("uhd") { return "4k" }
-        if s.contains("1080") { return "1080p" }
-        if s.contains("720") { return "720p" }
-        return "Other"
+    /// Mark the user's own rows ready/onCoach when the server index has their hash.
+    /// Never adds rows. Returns nil when nothing changed.
+    static func markingReady(_ rows: [StreamPlayback], ready: [StreamHost.ReadyStream]) -> [StreamPlayback]? {
+        let readyHashes = Set(ready.map(\.id))
+        var out = rows
+        var changed = false
+        for i in out.indices {
+            for j in out[i].streams.indices {
+                guard let hash = out[i].streams[j].infoHash?.lowercased(), readyHashes.contains(hash) else { continue }
+                if out[i].streams[j].status != .ready || !out[i].streams[j].onCoach {
+                    out[i].streams[j].status = .ready
+                    out[i].streams[j].onCoach = true
+                    changed = true
+                }
+            }
+        }
+        return changed ? out : nil
     }
 
     /// Legacy flat finds → playbacks. Only keeps rows that were already on coach.
@@ -150,6 +152,49 @@ enum StreamPlaybackBackfill {
             byMovie[item.movieId] = playback
         }
         return prioritizeCrazyRichAsians(order.compactMap { byMovie[$0] })
+    }
+}
+
+/// Merges the device's playbacks with the user's server rows (one row per info hash).
+enum PlaybackSync {
+    /// Server rows missing locally are added (grouped by movie); local streams the
+    /// server lacks come back in `upload`. Local streams without an info hash stay local-only.
+    static func merge(local: [StreamPlayback], server: [APIPlayback]) -> (merged: [StreamPlayback], upload: [APIPlayback]) {
+        let localHashes = Set(local.flatMap { $0.streams.compactMap { $0.infoHash?.lowercased() } })
+        let serverHashes = Set(server.map { $0.info_hash.lowercased() })
+
+        var merged = local
+        var added = false
+        for row in server.sorted(by: { $0.started_at > $1.started_at }) where !localHashes.contains(row.info_hash.lowercased()) {
+            let started = Date(timeIntervalSince1970: row.started_at)
+            var stream = PlaybackStream(
+                infoHash: row.info_hash, releaseName: row.release_name, bucket: row.bucket,
+                quality: row.quality, fileIdx: row.file_idx, status: .preparing, onCoach: false,
+                initiatedAt: started
+            )
+            stream.size = row.size
+            if let idx = merged.firstIndex(where: { $0.movieId == row.movie_id }) {
+                merged[idx].streams.append(stream)
+                merged[idx].startedAt = max(merged[idx].startedAt, started)
+            } else {
+                var pb = StreamPlayback(
+                    movie: Movie(id: row.movie_id, imdbId: row.imdb_id, title: row.movie_title, posterURL: row.poster_url),
+                    startedAt: started
+                )
+                pb.streams = [stream]
+                merged.append(pb)
+            }
+            added = true
+        }
+        if added { merged.sort { $0.startedAt > $1.startedAt } }
+
+        let upload = local.flatMap { pb in
+            pb.streams.compactMap { s -> APIPlayback? in
+                guard let hash = s.infoHash?.lowercased(), !serverHashes.contains(hash) else { return nil }
+                return APIPlayback(playback: pb, stream: s)
+            }
+        }
+        return (merged, upload)
     }
 }
 

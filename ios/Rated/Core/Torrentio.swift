@@ -210,14 +210,35 @@ enum StreamHost {
             .appendingPathComponent(infoHash.lowercased())
     }
 
-    /// Prefer Tailscale streamd; fall back to Funnel when the phone can't reach coach.
+    /// Which URL to play for the current route. AirPlay receivers fetch the media themselves, so a
+    /// tailnet-only URL must become the public Funnel URL for the same hash while external playback is active.
+    static func routedURL(current: URL, externalActive: Bool) -> URL {
+        guard externalActive,
+              current.host == playBase.host, current.port == playBase.port,
+              current.pathComponents.dropLast().last == "files",
+              Self.isHashLike(current.lastPathComponent) else { return current }
+        return funnelFileURL(infoHash: current.lastPathComponent)
+    }
+
+    private static func isHashLike(_ s: String) -> Bool { !s.isEmpty && s.allSatisfy { $0.isHexDigit } }
+
+    /// Local copy when the stream is cached; otherwise the network URL. Starts a download when caching is on.
     static func resolvePlayURL(infoHash: String) async -> URL {
         let hash = infoHash.lowercased()
-        let direct = fileURL(infoHash: hash)
+        return await StreamCache.playURL(infoHash: hash) {
+            let source = await reachableURL(infoHash: hash)
+            if let source { await StreamCache.shared.noteStreamPlayed(infoHash: hash, source: source) }
+            return source ?? fileURL(infoHash: hash)
+        }
+    }
+
+    /// Prefer Tailscale streamd; fall back to Funnel when the phone can't reach coach. Nil when neither answers.
+    static func reachableURL(infoHash: String) async -> URL? {
+        let direct = fileURL(infoHash: infoHash)
         if await canRead(direct) { return direct }
-        let funnel = funnelFileURL(infoHash: hash)
+        let funnel = funnelFileURL(infoHash: infoHash)
         if await canRead(funnel) { return funnel }
-        return direct
+        return nil
     }
 
     static func canRead(_ url: URL) async -> Bool {
@@ -271,24 +292,6 @@ enum StreamHost {
         return index.streams.compactMap { entry in
             guard entry.status == "ready" else { return nil }
             return ReadyStream(id: entry.id.lowercased(), name: entry.name ?? entry.id)
-        }
-    }
-
-    /// Known movie metadata for coach-ready hashes we care about (CRA first).
-    static func movie(forReadyHash hash: String) -> Movie? {
-        switch hash.lowercased() {
-        case "8b4e24d853406ec09ceaeede854777ff0c7abcf3":
-            return Movie(
-                id: "tmdb-455207",
-                tmdbId: 455207,
-                imdbId: "tt3104988",
-                title: "Crazy Rich Asians",
-                releaseYear: 2018,
-                posterURL: "https://image.tmdb.org/t/p/w500/1XxL4LJ5WHdrcYcihEZUCgNCpAW.jpg",
-                genres: ["Comedy"]
-            )
-        default:
-            return nil
         }
     }
 

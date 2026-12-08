@@ -1,10 +1,10 @@
 import SwiftUI
 
 enum SettingsSection: String, CaseIterable, Hashable, Identifiable {
-    case account, about
+    case account, downloads, about
     var id: String { rawValue }
 
-    var label: String { ["Account", "About"][Self.allCases.firstIndex(of: self)!] }
+    var label: String { ["Account", "Downloads", "About"][Self.allCases.firstIndex(of: self)!] }
 }
 
 struct SettingsView: View {
@@ -51,6 +51,7 @@ struct SettingsDetail: View {
         Group {
             switch section {
             case .account: AccountSettings()
+            case .downloads: DownloadsSettings()
             case .about: AboutSettings()
             }
         }
