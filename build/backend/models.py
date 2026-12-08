@@ -132,6 +132,26 @@ class SavedRow(Base):
     added_at   = Column(Float, nullable=False, default=lambda: time.time())
 
 
+class StreamPlaybackRow(Base):
+    """One stream a user started, keyed by (user, info_hash)."""
+    __tablename__ = "stream_playbacks"
+    __table_args__ = (UniqueConstraint("user_id", "info_hash", name="uq_stream_playbacks_user_hash"),)
+
+    id           = Column(Integer, primary_key=True, autoincrement=True)
+    user_id      = Column(String, ForeignKey("users.user_id"), nullable=False, index=True)
+    info_hash    = Column(String, nullable=False)
+    movie_id     = Column(String, nullable=False)
+    movie_title  = Column(String, nullable=False)
+    poster_url   = Column(String, nullable=True)
+    imdb_id      = Column(String, nullable=True)
+    release_name = Column(String, nullable=False)
+    quality      = Column(String, nullable=False)
+    bucket       = Column(String, nullable=False)
+    size         = Column(String, nullable=True)
+    file_idx     = Column(Integer, nullable=True)
+    started_at   = Column(Float, nullable=False, default=lambda: time.time())
+
+
 class ReviewRow(Base):
     """One review per (user, movie). Re-submitting upserts."""
     __tablename__ = "reviews"

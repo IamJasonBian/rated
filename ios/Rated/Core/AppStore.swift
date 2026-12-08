@@ -37,6 +37,7 @@ final class AppStore {
     var savedMovies: Set<String> = []
     var userReviews: [UserReview] = []
     /// Playbacks the user started; each holds stream rows they initiated.
+    let streamCache = StreamCache.shared
     var streamPlaybacks: [StreamPlayback] = [] { didSet { persistStreamPlaybacks() } }
 
     var searchHistory: [String] = []
@@ -149,6 +150,7 @@ final class AppStore {
         userReviews = []; searchHistory = []
         savedMovies = []
         streamPlaybacks = []
+        streamCache.removeAll()
         onboardingActive = false; rankTarget = nil
     }
 
@@ -192,6 +194,7 @@ final class AppStore {
             if Set(ids) != Set(rankedIds) { rankedIds = ids }
             eloScores.merge(scores) { local, _ in local }
         }
+        await syncPlaybacks()
         await backfillPlaybacksFromCoach()
     }
 
@@ -297,7 +300,7 @@ final class AppStore {
         searchHistory = Array(([t] + searchHistory.filter { $0.lowercased() != t.lowercased() }).prefix(10))
     }
 
-    // MARK: - Stream playbacks (per user, local)
+    // MARK: - Stream playbacks (per user; local cache synced with the server)
 
     /// Record that the user initiated a stream on this movie. Creates/updates a
     /// playback and appends a stream row (idempotent per stream id within the
@@ -309,6 +312,20 @@ final class AppStore {
             row: PlaybackStream(stream: stream, status: onCoach ? .ready : .preparing, onCoach: onCoach),
             bumpStartedAt: true
         )
+        guard let uid = userId, let s = session, stream.infoHash != nil,
+              let pb = streamPlaybacks.first(where: { $0.movieId == movie.id }),
+              let row = pb.streams.first(where: { $0.id == stream.id }) else { return }
+        let body = APIPlayback(playback: pb, stream: row)
+        Task { _ = await api.putPlayback(uid, body, token: s) }  // a failed PUT is re-uploaded by the next syncPlaybacks()
+    }
+
+    /// Merge the user's server playbacks into the local list and upload local-only rows.
+    /// A failed fetch leaves the local list untouched.
+    func syncPlaybacks() async {
+        guard let uid = userId, let s = session, let server = await api.playbacks(uid, token: s) else { return }
+        let result = PlaybackSync.merge(local: streamPlaybacks, server: server)
+        if result.merged != streamPlaybacks { streamPlaybacks = result.merged }
+        for row in result.upload { _ = await api.putPlayback(uid, row, token: s) }
     }
 
     func markPlaybackStream(infoHash: String, status: PlaybackStream.Status, onCoach: Bool = false) {
@@ -325,64 +342,25 @@ final class AppStore {
         if changed { streamPlaybacks = rows }
     }
 
-    /// Pull coach-ready hashes into local playbacks and mark matching rows ready.
-    /// Crazy Rich Asians is sorted to the front when present.
+    /// Mark the user's own playbacks ready when the coach index has their hash.
     func backfillPlaybacksFromCoach() async {
         let ready = await StreamHost.readyStreams()
-        guard !ready.isEmpty else { return }
-        let readyByHash = Dictionary(uniqueKeysWithValues: ready.map { ($0.id, $0) })
-        var rows = streamPlaybacks
-        var changed = false
-
-        for i in rows.indices {
-            for j in rows[i].streams.indices {
-                guard let hash = rows[i].streams[j].infoHash?.lowercased(),
-                      readyByHash[hash] != nil else { continue }
-                if rows[i].streams[j].status != .ready || !rows[i].streams[j].onCoach {
-                    rows[i].streams[j].status = .ready
-                    rows[i].streams[j].onCoach = true
-                    changed = true
-                }
-            }
-        }
-
-        for stream in ready {
-            if rows.contains(where: { pb in pb.streams.contains { $0.infoHash?.lowercased() == stream.id } }) {
-                continue
-            }
-            let movie = StreamHost.movie(forReadyHash: stream.id) ?? StreamPlaybackBackfill.movieStub(fromCoachName: stream.name)
-            Catalog.shared.register([movie])
-            let quality = StreamPlaybackBackfill.qualityGuess(from: stream.name)
-            let row = PlaybackStream(
-                infoHash: stream.id,
-                releaseName: stream.name,
-                bucket: TorrentStream.bucket(for: quality),
-                quality: quality
-            )
-            let idx = rows.firstIndex(where: { $0.movieId == movie.id })
-            var playback = idx.map { rows[$0] } ?? StreamPlayback(movie: movie)
-            playback.movieTitle = movie.title
-            playback.posterURL = movie.posterURL ?? playback.posterURL
-            playback.imdbId = movie.imdbId ?? playback.imdbId
-            playback.streams.insert(row, at: 0)
-            if let idx { rows.remove(at: idx) }
-            rows.insert(playback, at: 0)
-            changed = true
-        }
-
-        if changed {
-            streamPlaybacks = StreamPlaybackBackfill.prioritizeCrazyRichAsians(Array(rows.prefix(80)))
-        } else if rows != StreamPlaybackBackfill.prioritizeCrazyRichAsians(rows) {
-            streamPlaybacks = StreamPlaybackBackfill.prioritizeCrazyRichAsians(rows)
-        }
+        if let rows = StreamPlaybackBackfill.markingReady(streamPlaybacks, ready: ready) { streamPlaybacks = rows }
     }
 
     func removeStreamPlayback(_ id: UUID) {
+        let hashes = streamPlaybacks.first { $0.id == id }?.streams.compactMap { $0.infoHash?.lowercased() } ?? []
         streamPlaybacks.removeAll { $0.id == id }
+        hashes.forEach { streamCache.remove(infoHash: $0) }
+        guard let uid = userId, let s = session else { return }
+        Task { for h in hashes { _ = await api.deletePlayback(uid, infoHash: h, token: s) } }
     }
 
     func clearStreamPlaybacks() {
         streamPlaybacks = []
+        streamCache.removeAll()
+        guard let uid = userId, let s = session else { return }
+        Task { _ = await api.clearPlaybacks(uid, token: s) }
     }
 
     private func upsertPlaybackStream(movie: Movie, row: PlaybackStream, bumpStartedAt: Bool) {

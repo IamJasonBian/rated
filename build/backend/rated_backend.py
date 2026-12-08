@@ -34,6 +34,7 @@ from models import (
     UserRow, MovieRow, RankingRow, PairwiseRow,
     WatchlistRow, SavedRow, ReviewRow, FollowRow, SessionRow,
     NotificationRow, ReportRow, FeedLikeRow, FeedReplyRow, RecordRow,
+    StreamPlaybackRow,
 )
 
 
@@ -962,6 +963,7 @@ class App:
         db.execute(delete(PairwiseRow).where(PairwiseRow.user_id == user_id))
         db.execute(delete(WatchlistRow).where(WatchlistRow.user_id == user_id))
         db.execute(delete(SavedRow).where(SavedRow.user_id == user_id))
+        db.execute(delete(StreamPlaybackRow).where(StreamPlaybackRow.user_id == user_id))
         db.execute(delete(ReviewRow).where(ReviewRow.user_id == user_id))
         db.execute(delete(FollowRow).where(
             (FollowRow.follower_id == user_id) | (FollowRow.followee_id == user_id)
@@ -975,9 +977,15 @@ class App:
     def seed_movies(self, db: Session, movies: list[MovieRow]) -> None:
         """Insert missing movies; fill poster_url on existing rows where it is null."""
         for m in movies:
-            row = db.get(MovieRow, m.movie_id)
-            if not row:
+            if not db.get(MovieRow, m.movie_id):
                 db.add(m)
-            elif row.poster_url is None and m.poster_url:
+        db.commit()
+        self.backfill_movie_posters(db, movies)
+
+    def backfill_movie_posters(self, db: Session, movies: list[MovieRow]) -> None:
+        """Fill poster_url on existing rows where it is null. Never inserts, so deleted movies stay deleted."""
+        for m in movies:
+            row = db.get(MovieRow, m.movie_id)
+            if row and row.poster_url is None and m.poster_url:
                 row.poster_url = m.poster_url
         db.commit()
