@@ -95,7 +95,8 @@ final class AppStore {
         // Stub "sub|name|email" token accepted by the backend's AuthService when
         // GOOGLE_CLIENT_ID is unset — same dev path as App.jsx handleLogin.
         // UI-test launches get a fresh sub so every run walks the new-user path.
-        let suffix = ProcessInfo.processInfo.arguments.contains("-uitest-reset") ? "_\(UUID().uuidString.prefix(8))" : ""
+        // Every other install gets a stable one, so each phone is its own user.
+        let suffix = ProcessInfo.processInfo.arguments.contains("-uitest-reset") ? "_\(UUID().uuidString.prefix(8))" : "_\(Self.installID)"
         let idToken = provider == .apple
             ? "sub_apple_ios\(suffix)|Apple User|user@icloud.com"
             : "sub_google_ios\(suffix)|Google User|user@gmail.com"
@@ -479,6 +480,14 @@ final class AppStore {
             }
         }
         UserDefaults.standard.removeObject(forKey: "rated:foundStreams")
+    }
+
+    /// Random id minted once per install; kept in the Keychain so sign-out does not change it.
+    private static var installID: String {
+        if let id = Keychain.get("install_id") { return id }
+        let id = UUID().uuidString.prefix(8).lowercased()
+        Keychain.set(id, for: "install_id")
+        return id
     }
 
     private static func wipePersisted(keepOnboarding: Bool = false) {
