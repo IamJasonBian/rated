@@ -436,12 +436,19 @@ class Engine:
         job.status = "failed"
         job.error = "forgotten"
         self.jobs.pop(job.info_hash, None)
-        if handle is not None:
-            try:
-                self.session.remove_torrent(handle)
-            except Exception as exc:
-                log(f"remove_torrent {job.info_hash}: {exc}")
+        job.handle = handle
+        self._stop_torrent(job)
         log(f"forgot {job.info_hash}")
+
+    def _stop_torrent(self, job: Job) -> None:
+        """Drop the torrent from the session so a finished download is never seeded; files stay on disk."""
+        handle, job.handle = job.handle, None
+        if handle is None:
+            return
+        try:
+            self.session.remove_torrent(handle)
+        except Exception as exc:
+            log(f"remove_torrent {job.info_hash}: {exc}")
 
     def _adopt_existing(self, job: Job) -> bool:
         """If a complete video already sits under streams/{hash}, mark it ready or queue its conversion."""
@@ -462,6 +469,7 @@ class Engine:
 
     def _finish(self, job: Job, source: Path) -> None:
         """A complete download becomes ready when it plays as is, otherwise it is converted first."""
+        self._stop_torrent(job)
         codecs = probe_codecs(source)
         if codecs is not None and plays_as_is(source, codecs):
             try:
@@ -601,11 +609,13 @@ class Engine:
             or (st.total_wanted_done >= st.total_wanted > 0)
         )
         if complete and job.path is not None:
+            self._stop_torrent(job)
             bmff = job.path.suffix.lower() in PLAYABLE_SUFFIXES and _file_looks_complete(job.path)
             if bmff or _source_looks_complete(job.path):
                 self._finish(job, job.path)
                 return
-            # libtorrent may report done before the file is fully allocated.
+            # libtorrent may report done before the file is fully allocated;
+            # with the handle gone, later ticks adopt the file from disk.
             job.status = "downloading"
             return
         if job.status == "processing":

@@ -112,3 +112,28 @@ def test_h264_aac_mp4_is_ready_without_conversion(streamd):
     assert streamd.ENGINE._adopt_existing(job)
     assert job.status == "ready"
     assert job.path.name == "Movie.mp4"
+
+
+@needs_ffmpeg
+def test_finished_download_leaves_the_session_and_is_not_seeded(streamd):
+    info_hash = "d" * 40
+    root = streamd.ROOT / info_hash
+    root.mkdir(parents=True)
+    movie = _make(root / "Movie.mp4", "libx264", "aac")
+
+    handle = MagicMock()
+    handle.status.return_value = MagicMock(
+        has_metadata=True, is_seeding=True, progress=1.0, total_wanted=1, total_wanted_done=1
+    )
+    job = streamd.Job(info_hash, None)
+    job.handle = handle
+    job.path = movie
+    streamd.ENGINE.jobs[info_hash] = job
+    streamd.ENGINE.session.remove_torrent.reset_mock()
+
+    streamd.ENGINE._tick(job)
+
+    streamd.ENGINE.session.remove_torrent.assert_called_once_with(handle)
+    assert job.handle is None
+    assert job.status == "ready"
+    assert movie.is_file()
