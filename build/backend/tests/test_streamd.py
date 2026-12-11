@@ -123,7 +123,8 @@ def test_finished_download_leaves_the_session_and_is_not_seeded(streamd):
 
     handle = MagicMock()
     handle.status.return_value = MagicMock(
-        has_metadata=True, is_seeding=True, progress=1.0, total_wanted=1, total_wanted_done=1
+        has_metadata=True, is_seeding=True, progress=1.0, total_wanted=1, total_wanted_done=1,
+        total_payload_upload=0,
     )
     job = streamd.Job(info_hash, None)
     job.handle = handle
@@ -137,3 +138,22 @@ def test_finished_download_leaves_the_session_and_is_not_seeded(streamd):
     assert job.handle is None
     assert job.status == "ready"
     assert movie.is_file()
+
+
+def test_session_never_unchokes_and_index_reports_bytes_uploaded(streamd):
+    settings = sys.modules["libtorrent"].default_settings.return_value
+    settings.__setitem__.assert_any_call("unchoke_slots_limit", 0)
+    settings.__setitem__.assert_any_call("allowed_fast_set_size", 0)
+    streamd.ENGINE.session.set_peer_class_filter.assert_called_once()
+
+    info_hash = "e" * 40
+    handle = MagicMock()
+    handle.status.return_value = MagicMock(has_metadata=False, total_payload_upload=4096)
+    job = streamd.Job(info_hash, None)
+    job.handle = handle
+    streamd.ENGINE.jobs[info_hash] = job
+
+    streamd.ENGINE._tick(job)
+
+    entry = next(s for s in streamd.ENGINE.index()["streams"] if s["id"] == info_hash)
+    assert entry["uploaded"] == 4096

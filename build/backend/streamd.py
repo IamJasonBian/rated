@@ -315,6 +315,8 @@ class Job:
         self.handle = None
         self.started_at = time.time()
         self.trackers: list[str] = []
+        # Payload bytes sent to peers; stays 0 while uploads are off.
+        self.uploaded = 0
 
 
 class Engine:
@@ -323,9 +325,18 @@ class Engine:
         settings = lt.default_settings()
         settings["listen_interfaces"] = "0.0.0.0:6881"
         settings["enable_dht"] = True
+        # Download only. No unchoke slots means no peer is ever served; the allowed-fast
+        # set would otherwise still hand each choked peer 10 blocks.
+        settings["unchoke_slots_limit"] = 0
+        settings["allowed_fast_set_size"] = 0
         params = lt.session_params()
         params.settings = settings
         self.session = lt.session(params)
+        # LAN peers default to a peer class that ignores unchoke slots; hold them to the same rule.
+        everyone = lt.ip_filter()
+        everyone.add_rule("0.0.0.0", "255.255.255.255", 1 << lt.session.global_peer_class_id)
+        everyone.add_rule("::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 1 << lt.session.global_peer_class_id)
+        self.session.set_peer_class_filter(everyone)
         self.session.start_dht()
         self.session.add_dht_router("router.bittorrent.com", 6881)
         self.session.add_dht_router("router.utorrent.com", 6881)
@@ -449,6 +460,7 @@ class Engine:
             self.session.remove_torrent(handle)
         except Exception as exc:
             log(f"remove_torrent {job.info_hash}: {exc}")
+        log(f"stopped {job.info_hash} uploaded={job.uploaded}")
 
     def _adopt_existing(self, job: Job) -> bool:
         """If a complete video already sits under streams/{hash}, mark it ready or queue its conversion."""
@@ -521,6 +533,7 @@ class Engine:
                     "status": j.status,
                     "progress": round(j.progress, 4),
                     "name": j.name,
+                    "uploaded": j.uploaded,
                 }
                 for j in jobs
             ]
@@ -583,6 +596,7 @@ class Engine:
             self._adopt_existing(job)
             return
         st = handle.status()
+        job.uploaded = int(st.total_payload_upload)
         if not st.has_metadata:
             # Magnet metadata can hang; fall back to a file already on disk.
             if self._adopt_existing(job):
