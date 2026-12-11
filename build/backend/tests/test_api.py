@@ -61,6 +61,50 @@ def test_seeded_movies(client):
     assert titles == {"Interstellar", "Parasite", "The Dark Knight", "Whiplash", "RRR"}
 
 
+
+def test_seeded_movies_have_posters_and_startup_backfills_nulls(client):
+    import api
+    from fastapi.testclient import TestClient
+    from models import MovieRow
+
+    assert all(m["poster_url"] for m in client.get("/movies").json())
+
+    db = api.SessionLocal()
+    db.get(MovieRow, "m-001").poster_url = None
+    db.get(MovieRow, "m-002").poster_url = "https://example.com/custom.jpg"
+    db.commit()
+    db.close()
+
+    with TestClient(api.app) as c:  # re-runs startup against the populated DB
+        posters = {m["movie_id"]: m["poster_url"] for m in c.get("/movies").json()}
+    assert posters["m-001"] == "https://image.tmdb.org/t/p/w500/yQvGrMoipbRoddT0ZR8tPoR7NfX.jpg"
+    assert posters["m-002"] == "https://example.com/custom.jpg"
+
+
+def test_startup_does_not_reinsert_a_deleted_seed_movie(client):
+    import api
+    from fastapi.testclient import TestClient
+    from models import MovieRow, RankingRow
+    from sqlalchemy import delete
+
+    db = api.SessionLocal()
+    db.execute(delete(RankingRow).where(RankingRow.movie_id == "m-005"))
+    db.execute(delete(MovieRow).where(MovieRow.movie_id == "m-005"))
+    db.commit()
+    db.close()
+
+    with TestClient(api.app) as c:  # re-runs startup against the populated DB
+        ids = {m["movie_id"] for m in c.get("/movies").json()}
+    assert "m-005" not in ids
+    assert "m-001" in ids
+
+
+def test_movies_batch_by_ids(client):
+    ids = [m["movie_id"] for m in client.get("/movies").json()[:2]]
+    body = client.get("/movies", params={"ids": ",".join(ids)}).json()
+    assert [m["movie_id"] for m in body] == ids
+
+
 def test_top_movies(client):
     """/movies/top must register before /movies/{movie_id} so 'top' isn't
     interpreted as a movie_id. Regression test for that route ordering."""
@@ -1345,3 +1389,110 @@ def test_ticket_cta_affiliate_wrapping(client, monkeypatch):
 def test_ticket_cta_unknown_movie(client):
     me = _login(client)
     assert client.get(f"/users/{me}/movies/nope/tickets").status_code == 404
+
+
+def test_recommendations_cold_start_falls_back_to_popular(client):
+    me = _login(client)
+    body = client.get(f"/users/{me}/recommendations").json()
+    assert body and all(r["reason"] == "popular" for r in body)
+    assert body == sorted(body, key=lambda r: r["predicted"], reverse=True)
+
+
+def test_recommendations_follow_similar_taste(client):
+    me, hdrs = _authed_login(client)
+    # Love Sci-Fi/Action like jasonk + carlos; hate Parasite (cinephile/reeltalks' top).
+    for movie_id, score in [("m-001", 10), ("m-003", 9), ("m-002", 2)]:
+        client.post(f"/users/{me}/rankings", json={"movie_id": movie_id, "score": score},
+                    headers=hdrs)
+    body = client.get(f"/users/{me}/recommendations").json()
+    ids = [r["movie"]["movie_id"] for r in body]
+    assert set(ids) == {"m-004", "m-005"}            # never rated ones
+    assert all(r["reason"] == "similar_taste" for r in body)
+    assert ids[0] == "m-005"                          # carlos (closest taste) gave RRR a 10
+    assert "carlos" in body[0]["because"]
+
+
+def test_recommendations_followee_boost(client):
+    me, hdrs = _authed_login(client)
+    client.post(f"/users/{me}/rankings", json={"movie_id": "m-001", "score": 9}, headers=hdrs)
+    before = {r["movie"]["movie_id"]: r["support"]
+              for r in client.get(f"/users/{me}/recommendations").json()}
+    josh = client.get("/users/by-username/josh").json()   # rated RRR + Parasite, not m-001
+    client.post(f"/users/{me}/follow", json={"followee_id": josh["user_id"]}, headers=hdrs)
+    after = {r["movie"]["movie_id"]: r for r in client.get(f"/users/{me}/recommendations").json()}
+    assert after["m-005"]["support"] > before.get("m-005", 0)
+    assert "josh" in after["m-005"]["because"]
+
+
+def test_recommendations_unknown_user(client):
+    assert client.get("/users/nope/recommendations").status_code == 404
+
+
+# ─── Per-user playbacks ──────────────────────────────────────────────────────
+
+_H1 = "a" * 40
+_H2 = "b" * 40
+
+
+def _pb(**over):
+    body = {
+        "movie_id": "m-001", "movie_title": "Heat", "release_name": "Heat.1995.1080p",
+        "quality": "1080p", "bucket": "1080p", "size": "2 GB", "file_idx": 1,
+        "started_at": 100.0,
+    }
+    body.update(over)
+    return body
+
+
+def test_playbacks_isolated_between_users(client):
+    a_id, a_h = _authed_login(client, sub="pa", name="A", email="pa@x.com")
+    b_id, b_h = _authed_login(client, sub="pb", name="B", email="pb@x.com")
+    assert client.put(f"/users/{a_id}/playbacks/{_H1}", json=_pb(), headers=a_h).status_code == 200
+    assert client.get(f"/users/{b_id}/playbacks", headers=b_h).json() == {"playbacks": []}
+    got = client.get(f"/users/{a_id}/playbacks", headers=a_h).json()["playbacks"]
+    assert [r["info_hash"] for r in got] == [_H1]
+
+
+def test_playback_put_is_idempotent(client):
+    uid, h = _authed_login(client, sub="pi", name="I", email="pi@x.com")
+    client.put(f"/users/{uid}/playbacks/{_H1.upper()}", json=_pb(), headers=h)
+    client.put(f"/users/{uid}/playbacks/{_H1}", json=_pb(quality="4K", started_at=None), headers=h)
+    rows = client.get(f"/users/{uid}/playbacks", headers=h).json()["playbacks"]
+    assert len(rows) == 1
+    assert rows[0]["quality"] == "4K"
+    assert rows[0]["started_at"] == 100.0  # not bumped when body omits it
+
+
+def test_playbacks_newest_first_and_bad_hash(client):
+    uid, h = _authed_login(client, sub="pn", name="N", email="pn@x.com")
+    client.put(f"/users/{uid}/playbacks/{_H1}", json=_pb(started_at=1.0), headers=h)
+    client.put(f"/users/{uid}/playbacks/{_H2}", json=_pb(started_at=2.0), headers=h)
+    rows = client.get(f"/users/{uid}/playbacks", headers=h).json()["playbacks"]
+    assert [r["info_hash"] for r in rows] == [_H2, _H1]
+    assert client.put(f"/users/{uid}/playbacks/nothex", json=_pb(), headers=h).status_code == 400
+
+
+def test_playbacks_require_self(client):
+    a_id, a_h = _authed_login(client, sub="qa", name="A", email="qa@x.com")
+    _, b_h = _authed_login(client, sub="qb", name="B", email="qb@x.com")
+    client.put(f"/users/{a_id}/playbacks/{_H1}", json=_pb(), headers=a_h)
+    assert client.put(f"/users/{a_id}/playbacks/{_H1}", json=_pb(), headers=b_h).status_code == 403
+    assert client.get(f"/users/{a_id}/playbacks", headers=b_h).status_code == 403
+    assert client.delete(f"/users/{a_id}/playbacks/{_H1}", headers=b_h).status_code == 403
+    assert client.delete(f"/users/{a_id}/playbacks", headers=b_h).status_code == 403
+    assert client.get(f"/users/{a_id}/playbacks").status_code == 401
+    assert len(client.get(f"/users/{a_id}/playbacks", headers=a_h).json()["playbacks"]) == 1
+
+
+def test_playback_delete_clear_and_account_delete(client):
+    uid, h = _authed_login(client, sub="pd", name="D", email="pd@x.com")
+    for x in (_H1, _H2):
+        client.put(f"/users/{uid}/playbacks/{x}", json=_pb(), headers=h)
+    assert client.delete(f"/users/{uid}/playbacks/{_H1}", headers=h).status_code == 200
+    assert client.delete(f"/users/{uid}/playbacks/{_H1}", headers=h).status_code == 200  # no match
+    assert [r["info_hash"] for r in client.get(f"/users/{uid}/playbacks", headers=h).json()["playbacks"]] == [_H2]
+    assert client.delete(f"/users/{uid}/playbacks", headers=h).status_code == 200
+    assert client.delete(f"/users/{uid}/playbacks", headers=h).status_code == 200
+    assert client.get(f"/users/{uid}/playbacks", headers=h).json() == {"playbacks": []}
+    client.put(f"/users/{uid}/playbacks/{_H1}", json=_pb(), headers=h)
+    assert client.delete(f"/users/{uid}", headers=h).status_code == 200

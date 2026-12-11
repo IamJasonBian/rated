@@ -31,7 +31,7 @@ from pydantic import BaseModel
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
-from sqlalchemy import select, func, or_, text
+from sqlalchemy import delete, select, func, or_, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -40,8 +40,9 @@ import httpx
 import presign
 from db import get_db, init_db, SessionLocal
 from logging_config import configure_logging, get_logger, init_sentry
-from models import FollowRow, MovieRow, RankingRow, ReviewRow, UserRow
+from models import FollowRow, MovieRow, RankingRow, ReviewRow, StreamPlaybackRow, UserRow
 from rated_backend import App, Movie
+import recommend
 import tickets
 import tmdb
 
@@ -61,6 +62,7 @@ TAGS = [
     {"name": "Rankings",  "description": "1–10 scores. One per (user, movie). Upsert semantics."},
     {"name": "Watchlist", "description": "Plan-to-watch list."},
     {"name": "Saved",     "description": "Bookmarks."},
+    {"name": "Playbacks", "description": "Streams each user started."},
     {"name": "Reviews",   "description": "Written reviews. One per (user, movie)."},
     {"name": "Feed",      "description": "Activity from followed users."},
     {"name": "TMDB",      "description": "Cached proxy to The Movie Database. Frontend should call these instead of api.themoviedb.org so the API key stays server-side."},
@@ -84,12 +86,15 @@ async def lifespan(_app: FastAPI):
             print("[seed] inserted fixture movies + 8 mock users + rankings")
         else:
             print("[startup] DB has data — skipping seed")
+            app_instance.backfill_movie_posters(db, _seed_movies())
     finally:
         db.close()
     yield
 
 
 app = FastAPI(title="Rated API", version="0.1.0", openapi_tags=TAGS, lifespan=lifespan)
+import stream_proxy
+app.include_router(stream_proxy.router)
 
 # CORS — read allowlist from env. ALLOWED_ORIGINS in prod is a comma-separated
 # list of frontend URLs (e.g. "https://silver-salamander-08daf4.netlify.app").
@@ -115,7 +120,9 @@ app.add_middleware(
 # slowapi is in-process — fine for a single uvicorn worker. For multi-worker
 # Postgres-backed deploys, swap the storage backend to redis://. The keys are
 # the client IP (or X-Forwarded-For when behind a proxy).
-limiter = Limiter(key_func=get_remote_address, default_limits=["120/minute"])
+# RATE_LIMITS=0 disables them — only for local load sims (build/loadsim).
+limiter = Limiter(key_func=get_remote_address, default_limits=["120/minute"],
+                  enabled=os.environ.get("RATE_LIMITS", "1") != "0")
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
@@ -277,14 +284,21 @@ def require_agent(
 # ─── Initial seed ─────────────────────────────────────────────────────────────
 # Schema init + seed runs from the lifespan handler above on app startup.
 
+_TMDB_POSTER = "https://image.tmdb.org/t/p/w500"
+
+
+def _seed_movies() -> list[MovieRow]:
+    return [
+        Movie("m-001", "Interstellar",    "Sci-Fi",   f"{_TMDB_POSTER}/yQvGrMoipbRoddT0ZR8tPoR7NfX.jpg", 2014),
+        Movie("m-002", "Parasite",        "Thriller", f"{_TMDB_POSTER}/7IiTTgloJzvGI1TAYymCfbfl3vT.jpg", 2019),
+        Movie("m-003", "The Dark Knight", "Action",   f"{_TMDB_POSTER}/qJ2tW6WMUDux911r6m7haRef0WH.jpg", 2008),
+        Movie("m-004", "Whiplash",        "Drama",    f"{_TMDB_POSTER}/7fn624j5lj3xTme2SgiLCeuedmO.jpg", 2014),
+        Movie("m-005", "RRR",             "Action",   f"{_TMDB_POSTER}/wE0I6efAW4cDDmZQWtwZMOW44EJ.jpg", 2022),
+    ]
+
+
 def _seed_initial(db: Session) -> None:
-    app_instance.seed_movies(db, [
-        Movie("m-001", "Interstellar",       "Sci-Fi",   year=2014),
-        Movie("m-002", "Parasite",           "Thriller", year=2019),
-        Movie("m-003", "The Dark Knight",    "Action",   year=2008),
-        Movie("m-004", "Whiplash",           "Drama",    year=2014),
-        Movie("m-005", "RRR",                "Action",   year=2022),
-    ])
+    app_instance.seed_movies(db, _seed_movies())
 
     def _user(username, name, email):
         user = app_instance.auth.google_login(db, f"sub_seed_{username}|{name}|{email}")
@@ -353,6 +367,18 @@ class SavedAddRequest(BaseModel):
     movie_id: str
     movie_meta: Optional[MovieMeta] = None
 
+class PlaybackPutRequest(BaseModel):
+    movie_id: str
+    movie_title: str
+    poster_url: Optional[str] = None
+    imdb_id: Optional[str] = None
+    release_name: str
+    quality: str
+    bucket: str
+    size: Optional[str] = None
+    file_idx: Optional[int] = None
+    started_at: Optional[float] = None
+
 class ReviewSubmitRequest(BaseModel):
     movie_id: str
     rating: int
@@ -418,12 +444,25 @@ def health(db: Session = Depends(get_db)):
 def list_movies(
     q: Optional[str] = None,
     genre: Optional[str] = None,
+    ids: Optional[str] = None,
     limit: int = 100,
     offset: int = 0,
     db: Session = Depends(get_db),
 ):
     """List movies. Optional ?q=<title-substring> and ?genre=<exact-match>.
+    ?ids=m-001,m-002 fetches up to 100 movies by id (order preserved).
     Paginate with ?limit=&offset= (limit clamped to 200 max)."""
+    if ids is not None:
+        id_list = [i.strip() for i in ids.split(",") if i.strip()][:100]
+        if not id_list:
+            return []
+        found = {
+            m.movie_id: m
+            for m in db.execute(
+                select(MovieRow).where(MovieRow.movie_id.in_(id_list))
+            ).scalars()
+        }
+        return [found[i].to_dict() for i in id_list if i in found]
     lim, off = _clamp_pagination(limit, offset, default=100)
     stmt = select(MovieRow)
     if q:
@@ -769,6 +808,7 @@ def add_ranking(
             db, user_id, body.movie_id, body.score,
             movie_meta=body.movie_meta.dict() if body.movie_meta else None,
         )
+        _ratings_cache["at"] = 0.0
         return ranking.to_dict()
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -826,6 +866,69 @@ def get_ticket_cta(user_id: str, movie_id: str, db: Session = Depends(get_db)):
         "label":        "Buy tickets",
         **tickets.ticket_link(movie.title),
     }
+
+
+_RATINGS_TTL = 60.0
+_ratings_cache: dict[str, Any] = {"at": 0.0, "by_user": {}}
+
+
+def _all_ratings(db: Session) -> dict[str, dict[str, int]]:
+    """Every rating grouped by user, reloaded at most once per _RATINGS_TTL.
+    Others' new ratings show up within a minute; the viewer's own are read
+    fresh per request."""
+    now = time.monotonic()
+    if now - _ratings_cache["at"] > _RATINGS_TTL:
+        _ratings_cache["by_user"] = recommend.group_by_user(db.execute(
+            select(RankingRow.user_id, RankingRow.movie_id, RankingRow.score)
+        ).all())
+        _ratings_cache["at"] = now
+    return _ratings_cache["by_user"]
+
+
+@app.get("/users/{user_id}/recommendations", tags=["Movies"])
+def get_recommendations(user_id: str, n: int = 10, db: Session = Depends(get_db)):
+    """"For you" picks: unrated movies scored by raters with similar taste
+    (followees boosted). Cold start (no ratings yet) falls back to the
+    leaderboard with `reason: "popular"`."""
+    if not db.get(UserRow, user_id):
+        raise HTTPException(status_code=404, detail=f"User {user_id} not found")
+    n = max(1, min(n, 50))
+    following = set(db.execute(
+        select(FollowRow.followee_id)
+        .where(FollowRow.follower_id == user_id, FollowRow.state == "approved")
+    ).scalars())
+    by_user = dict(_all_ratings(db))
+    by_user[user_id] = dict(db.execute(
+        select(RankingRow.movie_id, RankingRow.score).where(RankingRow.user_id == user_id)
+    ).all())
+    recs = recommend.recommend(user_id, by_user, following, n)
+    if not recs:
+        return [
+            {"movie": m.to_dict(), "predicted": round(float(s), 2),
+             "support": 0.0, "because": [], "reason": "popular"}
+            for m, s in app_instance.ranking_service.top_movies(db, n)
+        ]
+    users = {
+        u.user_id: u.username or u.name
+        for u in db.execute(select(UserRow).where(
+            UserRow.user_id.in_({b for r in recs for b in r["because"]})
+        )).scalars()
+    }
+    movies = {
+        m.movie_id: m for m in db.execute(select(MovieRow).where(
+            MovieRow.movie_id.in_([r["movie_id"] for r in recs])
+        )).scalars()
+    }
+    return [
+        {
+            "movie":     movies[r["movie_id"]].to_dict(),
+            "predicted": r["predicted"],
+            "support":   r["support"],
+            "because":   [users.get(b, b) for b in r["because"]],
+            "reason":    "similar_taste",
+        }
+        for r in recs if r["movie_id"] in movies
+    ]
 
 
 @app.post("/users/{user_id}/pairwise", tags=["Rankings"])
@@ -1020,6 +1123,81 @@ def get_saved(user_id: str, limit: int = 50, offset: int = 0,
     return app_instance.saved_service.get(db, user_id, limit=lim, offset=off)
 
 
+# ─── Playbacks (streams a user started) ──────────────────────────────────────
+
+_PLAYBACK_FIELDS = (
+    "info_hash", "movie_id", "movie_title", "poster_url", "imdb_id",
+    "release_name", "quality", "bucket", "size", "file_idx", "started_at",
+)
+
+
+@app.get("/users/{user_id}/playbacks", tags=["Playbacks"])
+def get_playbacks(
+    user_id: str,
+    _: UserRow = Depends(require_self),
+    db: Session = Depends(get_db),
+):
+    rows = db.execute(
+        select(StreamPlaybackRow)
+        .where(StreamPlaybackRow.user_id == user_id)
+        .order_by(StreamPlaybackRow.started_at.desc())
+    ).scalars()
+    return {"playbacks": [{f: getattr(r, f) for f in _PLAYBACK_FIELDS} for r in rows]}
+
+
+@app.put("/users/{user_id}/playbacks/{info_hash}", tags=["Playbacks"])
+def put_playback(
+    user_id: str,
+    info_hash: str,
+    body: PlaybackPutRequest,
+    _: UserRow = Depends(require_self),
+    db: Session = Depends(get_db),
+):
+    h = stream_proxy._hash(info_hash)
+    row = db.execute(
+        select(StreamPlaybackRow).where(
+            StreamPlaybackRow.user_id == user_id, StreamPlaybackRow.info_hash == h
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = StreamPlaybackRow(user_id=user_id, info_hash=h)
+        db.add(row)
+    for f in _PLAYBACK_FIELDS[1:-1]:
+        setattr(row, f, getattr(body, f))
+    if body.started_at is not None:
+        row.started_at = body.started_at
+    elif row.started_at is None:
+        row.started_at = time.time()
+    db.commit()
+    return {"ok": True, "info_hash": h}
+
+
+@app.delete("/users/{user_id}/playbacks/{info_hash}", tags=["Playbacks"])
+def delete_playback(
+    user_id: str,
+    info_hash: str,
+    _: UserRow = Depends(require_self),
+    db: Session = Depends(get_db),
+):
+    h = stream_proxy._hash(info_hash)
+    db.execute(delete(StreamPlaybackRow).where(
+        StreamPlaybackRow.user_id == user_id, StreamPlaybackRow.info_hash == h
+    ))
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/users/{user_id}/playbacks", tags=["Playbacks"])
+def clear_playbacks(
+    user_id: str,
+    _: UserRow = Depends(require_self),
+    db: Session = Depends(get_db),
+):
+    db.execute(delete(StreamPlaybackRow).where(StreamPlaybackRow.user_id == user_id))
+    db.commit()
+    return {"ok": True}
+
+
 # ─── Reviews ─────────────────────────────────────────────────────────────────
 
 @app.post("/users/{user_id}/reviews", tags=["Reviews"])
@@ -1113,7 +1291,8 @@ async def tmdb_search(q: str, page: int = 1):
 
 @app.get("/tmdb/movie/{tmdb_id}", tags=["TMDB"])
 async def tmdb_movie(tmdb_id: int):
-    return await _proxy_tmdb(f"/movie/{tmdb_id}", ttl=tmdb.TMDB_DETAIL_TTL)
+    return await _proxy_tmdb(f"/movie/{tmdb_id}", {"append_to_response": "videos,credits"},
+                             ttl=tmdb.TMDB_DETAIL_TTL)
 
 
 @app.get("/tmdb/cache-stats", tags=["TMDB"])
