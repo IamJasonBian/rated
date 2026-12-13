@@ -28,6 +28,7 @@
 		7EA73CBA4BDA563178507D57 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C68AC5579AA77E0C4DFE6B0 /* HomeView.swift */; };
 		8161E228E565BBE0CB373A57 /* LoopingVideoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C7D36032C541ED9192D81CC /* LoopingVideoTests.swift */; };
 		8690E88830DE821C2B2E2A5C /* ProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 318B5FD5C552847B2700EE8F /* ProfileView.swift */; };
+		8CA8C0DF8AA22695B1ED5952 /* RailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FC2A1A46EB40F1FE939EE5A /* RailView.swift */; };
 		9286AF09AA29CF9F57236525 /* BrowseScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F03450D3CDF619394176CC0 /* BrowseScreens.swift */; };
 		A1DAAB6C77F6CDD44557EDEF /* TorrentioTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B72A7245E28B40189DA3441D /* TorrentioTests.swift */; };
 		AD550A30805BED56C2B729CA /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E787213219B593F975CC1842 /* SettingsView.swift */; };
@@ -36,6 +37,7 @@
 		C05483832FBAFD593CCB4370 /* AuthScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBED4E024D300758A87D893B /* AuthScreens.swift */; };
 		CC11A47AE89C7F7E28DBCEB4 /* PlaybackSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C91A1FD23C4F08ABF5DBBDCC /* PlaybackSyncTests.swift */; };
 		D9D0DA80C0CF15A3B57D0EA1 /* LogicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AC95A1E8EA0C6840116C4CD /* LogicTests.swift */; };
+		ED3EC6C3C4C029B11B8A996D /* HomeRailsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56FBC788422E45C5313EF737 /* HomeRailsTests.swift */; };
 		F384733E1BCECFB6FAB204B8 /* RankView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 121B281AC21E0B1F2DAA916F /* RankView.swift */; };
 		FC35DABD6A09641BC7C1A558 /* CoreFlowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC9E8E453E4812F6DB1756FE /* CoreFlowUITests.swift */; };
 /* End PBXBuildFile section */
@@ -69,7 +71,9 @@
 		34E62944228D660B5F09D12E /* StreamCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamCacheTests.swift; sourceTree = "<group>"; };
 		38636BF61ED9EC7882FDB28A /* StreamPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamPlayer.swift; sourceTree = "<group>"; };
 		3C7D36032C541ED9192D81CC /* LoopingVideoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoopingVideoTests.swift; sourceTree = "<group>"; };
+		3FC2A1A46EB40F1FE939EE5A /* RailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RailView.swift; sourceTree = "<group>"; };
 		3FDD99E1FA3960F613F3FF2D /* TaildropAck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaildropAck.swift; sourceTree = "<group>"; };
+		56FBC788422E45C5313EF737 /* HomeRailsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeRailsTests.swift; sourceTree = "<group>"; };
 		66F9CD1DC0C01BA51613873D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		6AC95A1E8EA0C6840116C4CD /* LogicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogicTests.swift; sourceTree = "<group>"; };
 		77EC89AAEFA6C1677C7183C5 /* RatedTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RatedTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -146,6 +150,7 @@
 			isa = PBXGroup;
 			children = (
 				A2DC1CBB8E62C44D789896B5 /* AirPlayRoutingTests.swift */,
+				56FBC788422E45C5313EF737 /* HomeRailsTests.swift */,
 				6AC95A1E8EA0C6840116C4CD /* LogicTests.swift */,
 				3C7D36032C541ED9192D81CC /* LoopingVideoTests.swift */,
 				C91A1FD23C4F08ABF5DBBDCC /* PlaybackSyncTests.swift */,
@@ -164,6 +169,7 @@
 				2C68AC5579AA77E0C4DFE6B0 /* HomeView.swift */,
 				07557786905AD0D2C8D52DB7 /* MovieDetailView.swift */,
 				318B5FD5C552847B2700EE8F /* ProfileView.swift */,
+				3FC2A1A46EB40F1FE939EE5A /* RailView.swift */,
 				121B281AC21E0B1F2DAA916F /* RankView.swift */,
 				E787213219B593F975CC1842 /* SettingsView.swift */,
 			);
@@ -330,6 +336,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B8C533A034BE73F02FD0A060 /* AirPlayRoutingTests.swift in Sources */,
+				ED3EC6C3C4C029B11B8A996D /* HomeRailsTests.swift in Sources */,
 				D9D0DA80C0CF15A3B57D0EA1 /* LogicTests.swift in Sources */,
 				8161E228E565BBE0CB373A57 /* LoopingVideoTests.swift in Sources */,
 				CC11A47AE89C7F7E28DBCEB4 /* PlaybackSyncTests.swift in Sources */,
@@ -363,6 +370,7 @@
 				0B69B97F96187068A9456D6A /* Models.swift in Sources */,
 				03D242FCCBB908322C7D87FC /* MovieDetailView.swift in Sources */,
 				8690E88830DE821C2B2E2A5C /* ProfileView.swift in Sources */,
+				8CA8C0DF8AA22695B1ED5952 /* RailView.swift in Sources */,
 				F384733E1BCECFB6FAB204B8 /* RankView.swift in Sources */,
 				57E1F5AC2A197BB97C8CEDBC /* RatedApp.swift in Sources */,
 				AD550A30805BED56C2B729CA /* SettingsView.swift in Sources */,

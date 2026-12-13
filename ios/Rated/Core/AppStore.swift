@@ -26,6 +26,8 @@ final class AppStore {
     var provider: LoginProvider?
     var session: String?
     var userId: String?
+    /// Bumped once a new ranking reaches the server so Home reloads.
+    var homeRefresh = 0
     var username = ""
     var displayName = ""
     var email: String?
@@ -272,6 +274,7 @@ final class AppStore {
         Task {
             for c in comparisons { await api.recordPairwise(uid, winner: c.winner, loser: c.loser, token: s) }
             if await !api.addRanking(uid, movie: movie, score: score, token: s) { showToast("Saved locally · couldn't sync ranking", .warn) }
+            homeRefresh += 1
         }
     }
 

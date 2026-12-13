@@ -31,6 +31,19 @@ private struct TMDBMovie: Decodable {
 
 private struct TMDBPage: Decodable { var results: [TMDBMovie] }
 
+struct HomeRailItem {
+    var movie: Movie
+    var caption: String?
+}
+
+struct HomeRail: Identifiable {
+    enum Kind: String { case picks, chain, wall }
+    var id: String
+    var title: String
+    var kind: Kind
+    var items: [HomeRailItem]
+}
+
 @MainActor
 final class Catalog {
     static let shared = Catalog()
@@ -131,16 +144,35 @@ final class Catalog {
         register(rows.map(Self.movie))
     }
 
-    /// Personalized "For you" picks with who loved them; empty for cold-start
-    /// users (the backend's popular fallback already shows as Highlights).
-    func forYou(_ uid: String) async -> [(movie: Movie, because: [String])] {
-        guard let rows = await APIClient.shared.recommendations(uid) else { return [] }
-        return rows.filter { $0.reason == "similar_taste" }.map { r in
-            let known = find(r.movie.movie_id)
-            let m = known?.posterURL != nil ? known! : Self.movie(r.movie)
-            register([m])
-            return (m, r.because)
+    /// Ordered Home rails. Uses `/home` when the backend serves it; on a 404 or a
+    /// failed request builds the rails the app showed before `/home` existed.
+    /// nil means nothing could be loaded (backend unreachable).
+    func home(_ uid: String?) async -> [HomeRail]? {
+        if let uid, let h = await APIClient.shared.home(uid) {
+            return h.rails.compactMap { rail in
+                guard let kind = HomeRail.Kind(rawValue: rail.kind) else { return nil }
+                let items = rail.items.map { HomeRailItem(movie: resolve($0.movie), caption: $0.because?.text) }
+                return HomeRail(id: rail.id, title: rail.title, kind: kind, items: items)
+            }
         }
+        async let pop = popular()
+        async let recs = uid == nil ? nil : APIClient.shared.recommendations(uid!)
+        let (popular, rows) = await (pop, recs)
+        guard !popular.isEmpty else { return nil }
+        var rails: [HomeRail] = []
+        let picks = (rows ?? []).filter { $0.reason == "similar_taste" }.map { r in
+            HomeRailItem(movie: resolve(r.movie), caption: r.because.isEmpty ? nil : "Loved by \(r.because.prefix(2).joined(separator: ", "))")
+        }
+        if !picks.isEmpty { rails.append(HomeRail(id: "for_you", title: "For you", kind: .picks, items: picks)) }
+        rails.append(HomeRail(id: "highlights", title: "Highlights", kind: .wall, items: popular.map { HomeRailItem(movie: $0, caption: nil) }))
+        return rails
+    }
+
+    private func resolve(_ ref: APIMovieRef) -> Movie {
+        let known = find(ref.movie_id)
+        let m = known?.posterURL != nil ? known! : Self.movie(ref)
+        register([m])
+        return m
     }
 
     /// Community top list (GET /movies/top); nil when the backend is unreachable.

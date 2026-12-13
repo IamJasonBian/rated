@@ -96,6 +96,41 @@ struct APITopMovie: Decodable { var movie: APIMovieRef; var avg_score: Double }
 struct APIRecommendation: Decodable { var movie: APIMovieRef; var predicted: Double; var because: [String]; var reason: String }
 struct Empty: Decodable {}
 
+/// `GET /users/{id}/home`: an ordered list of rails. `kind` stays a raw string so a
+/// rail type this build doesn't know decodes fine and is skipped by the caller.
+struct APIHome: Decodable {
+    var seed: String?
+    var rails: [APIRail]
+}
+
+struct APIRail: Decodable {
+    var id: String
+    var title: String
+    var kind: String
+    var items: [APIRailItem]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        kind = try c.decode(String.self, forKey: .kind)
+        // A rail kind this build doesn't know may carry items of another shape.
+        items = (try? c.decodeIfPresent([APIRailItem].self, forKey: .items)) ?? []
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, title, kind, items }
+}
+
+struct APIRailItem: Decodable {
+    var movie: APIMovieRef
+    var because: APIBecause?
+}
+
+struct APIBecause: Decodable {
+    var kind: String?
+    var text: String
+}
+
 struct MovieMeta: Encodable {
     var title: String
     var genre: String?
@@ -121,7 +156,8 @@ final class APIClient: @unchecked Sendable {
         return (Bundle.main.object(forInfoDictionaryKey: "RatedAPIBase") as? String) ?? "http://localhost:8010"
     }
 
-    private let session: URLSession = {
+    /// Internal so tests can swap in a stubbed session.
+    var session: URLSession = {
         let c = URLSessionConfiguration.default
         c.timeoutIntervalForRequest = 8
         return URLSession(configuration: c)
@@ -224,6 +260,7 @@ final class APIClient: @unchecked Sendable {
     func movie(_ id: String) async -> APIMovieRef? { await call("GET", "/movies/\(esc(id))") }
 
     func topMovies(n: Int = 20) async -> [APITopMovie]? { await call("GET", "/movies/top?n=\(n)") }
+    func home(_ uid: String) async -> APIHome? { await call("GET", "/users/\(uid)/home") }
     func recommendations(_ uid: String, n: Int = 10) async -> [APIRecommendation]? { await call("GET", "/users/\(uid)/recommendations?n=\(n)") }
 
     // MARK: Saved / watchlist / reviews
