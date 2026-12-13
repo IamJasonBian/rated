@@ -114,7 +114,8 @@ struct APIRail: Decodable {
         id = try c.decode(String.self, forKey: .id)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         kind = try c.decode(String.self, forKey: .kind)
-        items = try c.decodeIfPresent([APIRailItem].self, forKey: .items) ?? []
+        // A rail kind this build doesn't know may carry items of another shape.
+        items = (try? c.decodeIfPresent([APIRailItem].self, forKey: .items)) ?? []
     }
 
     private enum CodingKeys: String, CodingKey { case id, title, kind, items }
