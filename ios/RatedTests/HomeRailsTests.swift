@@ -38,6 +38,30 @@ final class HomeRailsTests: XCTestCase {
         XCTAssertEqual(h.rails[2].items.count, 0)
     }
 
+    /// The shape the backend sends today, with the fields this build does not read:
+    /// `generated_at`, `because.from` and `seen`.
+    func testDecodesServerResponseWithFieldsThisBuildIgnores() throws {
+        let server = """
+        {"seed":"horror","generated_at":1797194981.7,"rails":[
+          {"id":"for_you","title":"For you","kind":"picks","items":[
+            {"movie":{"movie_id":"tmdb-405774","title":"Bird Box","poster_url":"https://image.tmdb.org/t/p/w500/a.jpg","year":2018},
+             "because":{"kind":"same_mood","text":"Because you watched Resident Evil: zombie outbreak and trap survival",
+                        "from":{"movie_id":"tmdb-1423191","title":"Resident Evil"}}}]},
+          {"id":"chain-trapped","title":"Trapped","kind":"chain","items":[
+            {"movie":{"movie_id":"tmdb-176","title":"Saw","poster_url":"https://image.tmdb.org/t/p/w500/b.jpg","year":2004},"seen":false},
+            {"movie":{"movie_id":"tmdb-431","title":"Cube","poster_url":"https://image.tmdb.org/t/p/w500/c.jpg","year":1998},
+             "because":{"kind":"chain","text":"Saw to Cube: strangers trapped in a deadly maze","from":{"movie_id":"tmdb-176","title":"Saw"}},"seen":true}]},
+          {"id":"highlights","title":"Highlights","kind":"wall","items":[
+            {"movie":{"movie_id":"tmdb-1400940","title":"Clayface","poster_url":"https://image.tmdb.org/t/p/w500/d.jpg","year":2026}}]}
+        ]}
+        """
+        let h = try JSONDecoder().decode(APIHome.self, from: Data(server.utf8))
+        XCTAssertEqual(h.rails.map(\.kind), ["picks", "chain", "wall"])
+        XCTAssertEqual(h.rails[1].items.map(\.movie.title), ["Saw", "Cube"])
+        XCTAssertNil(h.rails[1].items[0].because)
+        XCTAssertEqual(h.rails[1].items[1].because?.text, "Saw to Cube: strangers trapped in a deadly maze")
+    }
+
     @MainActor
     private func withStub(_ routes: [String: (Int, String)], _ body: () async -> Void) async {
         let cfg = URLSessionConfiguration.ephemeral
