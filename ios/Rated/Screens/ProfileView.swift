@@ -251,6 +251,8 @@ struct ProfileView: View {
             return "Preparing on coach…"
         case .failed:
             return "Failed"
+        case .offCoach:
+            return "Not on coach · open the movie to fetch it again"
         }
     }
 
