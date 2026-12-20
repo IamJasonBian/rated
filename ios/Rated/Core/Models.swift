@@ -75,18 +75,25 @@ enum StreamPlaybackBackfill {
         return cra + rest
     }
 
-    /// Mark the user's own rows ready/onCoach when the server index has their hash.
-    /// Never adds rows. Returns nil when nothing changed.
-    static func markingReady(_ rows: [StreamPlayback], ready: [StreamHost.ReadyStream]) -> [StreamPlayback]? {
+    /// Reconcile the user's own rows with the coach index. A row whose hash is ready
+    /// becomes ready/onCoach. A row marked playable whose hash is gone becomes offCoach,
+    /// unless the file is cached on this phone. Never adds rows. Returns nil when nothing changed.
+    static func reconciling(_ rows: [StreamPlayback], ready: [StreamHost.ReadyStream], cachedOnPhone: Set<String> = []) -> [StreamPlayback]? {
         let readyHashes = Set(ready.map(\.id))
         var out = rows
         var changed = false
         for i in out.indices {
             for j in out[i].streams.indices {
-                guard let hash = out[i].streams[j].infoHash?.lowercased(), readyHashes.contains(hash) else { continue }
-                if out[i].streams[j].status != .ready || !out[i].streams[j].onCoach {
+                guard let hash = out[i].streams[j].infoHash?.lowercased() else { continue }
+                let row = out[i].streams[j]
+                if readyHashes.contains(hash) {
+                    guard row.status != .ready || !row.onCoach else { continue }
                     out[i].streams[j].status = .ready
                     out[i].streams[j].onCoach = true
+                    changed = true
+                } else if (row.status == .ready || row.onCoach) && !cachedOnPhone.contains(hash) {
+                    out[i].streams[j].status = .offCoach
+                    out[i].streams[j].onCoach = false
                     changed = true
                 }
             }
@@ -222,7 +229,8 @@ struct StreamPlayback: Identifiable, Codable, Hashable {
 
 /// A stream row inside a playback — created when the user taps to play/prepare.
 struct PlaybackStream: Identifiable, Codable, Hashable {
-    enum Status: String, Codable { case preparing, ready, failed }
+    /// offCoach: was playable, but coach no longer has the file (cleanup archived it).
+    enum Status: String, Codable { case preparing, ready, failed, offCoach }
 
     var id: String
     var infoHash: String?

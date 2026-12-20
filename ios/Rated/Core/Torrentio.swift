@@ -262,16 +262,21 @@ enum StreamHost {
 
     /// Ready coach streams with release names (for Profile playback backfill).
     static func readyStreams() async -> [ReadyStream] {
+        await readyIndex() ?? []
+    }
+
+    /// Like readyStreams, but nil when neither route returned a coach index.
+    static func readyIndex() async -> [ReadyStream]? {
         if let rows = await readyStreams(from: base.appendingPathComponent("streams")) { return rows }
-        if let rows = await readyStreams(from: playBase.appendingPathComponent("streams")) { return rows }
-        return []
+        return await readyStreams(from: playBase.appendingPathComponent("streams"))
     }
 
     private static func readyStreams(from url: URL) async -> [ReadyStream]? {
         var req = URLRequest(url: url)
         req.timeoutInterval = 5
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["streams"] != nil else { return nil }
         return readyStreams(from: data)
     }
 

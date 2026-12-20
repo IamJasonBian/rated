@@ -345,10 +345,16 @@ final class AppStore {
         if changed { streamPlaybacks = rows }
     }
 
-    /// Mark the user's own playbacks ready when the coach index has their hash.
+    /// Reconcile the user's own playbacks with the coach index: mark ready what coach has,
+    /// and drop Play from rows whose file coach no longer has.
     func backfillPlaybacksFromCoach() async {
-        let ready = await StreamHost.readyStreams()
-        if let rows = StreamPlaybackBackfill.markingReady(streamPlaybacks, ready: ready) { streamPlaybacks = rows }
+        // Coach unreachable is not "coach has nothing": keep the rows as they are.
+        guard let ready = await StreamHost.readyIndex() else { return }
+        let cached = Set(streamCache.entries.compactMap { hash, entry -> String? in
+            if case .cached = entry { return hash }
+            return nil
+        })
+        if let rows = StreamPlaybackBackfill.reconciling(streamPlaybacks, ready: ready, cachedOnPhone: cached) { streamPlaybacks = rows }
     }
 
     func removeStreamPlayback(_ id: UUID) {

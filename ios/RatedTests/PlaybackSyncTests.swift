@@ -46,7 +46,7 @@ final class PlaybackSyncTests: XCTestCase {
 
     func testBackfillOnlyMarksOwnRowsAndNeverInsertsUnknownReadyStreams() {
         let ready = [StreamHost.ReadyStream(id: h1, name: "Heat.mkv"), StreamHost.ReadyStream(id: h2, name: "Someone.Elses.Movie.mkv")]
-        let rows = StreamPlaybackBackfill.markingReady([local(h1)], ready: ready)
+        let rows = StreamPlaybackBackfill.reconciling([local(h1)], ready: ready)
         XCTAssertEqual(rows?.count, 1)
         XCTAssertEqual(rows?[0].streams.map { $0.infoHash }, [h1])
         XCTAssertEqual(rows?[0].streams[0].status, .ready)
@@ -54,6 +54,35 @@ final class PlaybackSyncTests: XCTestCase {
     }
 
     func testBackfillWithNoOwnRowsStaysEmpty() {
-        XCTAssertNil(StreamPlaybackBackfill.markingReady([], ready: [StreamHost.ReadyStream(id: h2, name: "x.mkv")]))
+        XCTAssertNil(StreamPlaybackBackfill.reconciling([], ready: [StreamHost.ReadyStream(id: h2, name: "x.mkv")]))
+    }
+
+    private func playable(_ hash: String) -> StreamPlayback {
+        var pb = local(hash)
+        pb.streams[0].status = .ready
+        pb.streams[0].onCoach = true
+        return pb
+    }
+
+    func testPlayableRowLosesPlayWhenCoachNoLongerHasTheFile() {
+        let rows = StreamPlaybackBackfill.reconciling([playable(h1)], ready: [StreamHost.ReadyStream(id: h2, name: "x.mkv")])
+        XCTAssertEqual(rows?[0].streams[0].status, .offCoach)
+        XCTAssertEqual(rows?[0].streams[0].onCoach, false)
+    }
+
+    func testRowCachedOnPhoneKeepsPlayWhenCoachNoLongerHasTheFile() {
+        XCTAssertNil(StreamPlaybackBackfill.reconciling([playable(h1)], ready: [], cachedOnPhone: [h1]))
+    }
+
+    func testPreparingRowIsLeftAloneWhenCoachDoesNotHaveItYet() {
+        XCTAssertNil(StreamPlaybackBackfill.reconciling([local(h1)], ready: []))
+    }
+
+    func testOffCoachRowBecomesPlayableWhenCoachHasItAgain() {
+        var pb = playable(h1)
+        pb.streams[0].status = .offCoach
+        pb.streams[0].onCoach = false
+        let rows = StreamPlaybackBackfill.reconciling([pb], ready: [StreamHost.ReadyStream(id: h1, name: "x.mkv")])
+        XCTAssertEqual(rows?[0].streams[0].status, .ready)
     }
 }
